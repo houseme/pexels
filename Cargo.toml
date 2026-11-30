@@ -13,7 +13,7 @@ opt-level = 3
 version = "0.1.0"
 authors = ["https://github.com/houseme"]
 edition = "2021"
-rust-version = "1.80.0"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 description = "A Rust client for the Pexels API. API Address: https://www.pexels.com/api/documentation/"
 homepage = "https://github.com/houseme/pexels"
@@ -24,7 +24,7 @@ keywords = ["pexels", "api", "client", "cli", "pexels-api"]
 categories = ["web-programming", "development-tools", "asynchronous", "network-programming"]
 
 [workspace.dependencies]
-clap = { version = "4.6.7", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 dotenvy = "0.15.7"
 futures = "0.3.34"
 pexels-api = { path = "./pexels-api", version = "0.1.0" }
@@ -32,5 +32,5 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "r
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
-tokio = { version = "1.53.3", default-features = false }
-url = "2.5.8"
+tokio = { version = "1.54.1", default-features = false }
+url = "2.5.9"
