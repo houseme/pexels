@@ -56,9 +56,7 @@ impl<'a> Search<'a> {
     /// Fetches the list of videos based on the search query from the Pexels API.
     pub async fn fetch(&self, client: &Pexels) -> Result<VideoResponse, PexelsError> {
         let url = self.create_uri()?;
-        let response = client.make_request(url.as_str()).await?;
-        let response_video: VideoResponse = serde_json::from_value(response)?;
-        Ok(response_video)
+        client.make_request(&url).await
     }
 }
 

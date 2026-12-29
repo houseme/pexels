@@ -145,9 +145,7 @@ impl<'a> Search<'a> {
     /// Fetches the list of photos from the Pexels API based on the search parameters.
     pub async fn fetch(&self, client: &Pexels) -> Result<PhotosResponse, PexelsError> {
         let url = self.create_uri()?;
-        let response = client.make_request(url.as_str()).await?;
-        let photos_response: PhotosResponse = serde_json::from_value(response)?;
-        Ok(photos_response)
+        client.make_request(&url).await
     }
 }
 

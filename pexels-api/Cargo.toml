@@ -17,15 +17,19 @@ futures.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync"] }
 url.workspace = true
 
-
 [dev-dependencies]
 dotenvy.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 
 [lib]
 name = "pexels_api"
 path = "src/lib.rs"
+
+[[bench]]
+name = "decode"
+harness = false

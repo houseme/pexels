@@ -36,9 +36,7 @@ impl Curated {
     /// Fetches the photo data from the Pexels API `Curated` endpoint.
     pub async fn fetch(&self, client: &Pexels) -> Result<PhotosResponse, PexelsError> {
         let url = self.create_uri()?;
-        let response = client.make_request(url.as_str()).await?;
-        let photos_response: PhotosResponse = serde_json::from_value(response)?;
-        Ok(photos_response)
+        client.make_request(&url).await
     }
 }
 

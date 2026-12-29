@@ -152,6 +152,41 @@ keeps its numeric fields, using zero for unavailable metadata. Its mixed results
 - `get_featured_collections(params: &PaginationParams) -> Result<CollectionsPage, PexelsError>`: Retrieves featured collections.
 - `get_collection_media_with_params(id: &str, params: &CollectionMediaParams) -> Result<MediaPage, PexelsError>`: Retrieves collection media with optional `type` and `sort` filters.
 
+## Downloads
+
+Use `PexelsClient` results directly with a shared `DownloadManager`.
+
+```rust
+use pexels_api::{DownloadManager, ImageQuality, PexelsClient, SearchParams};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    dotenvy::dotenv().ok();
+    let client = PexelsClient::new(std::env::var("PEXELS_API_KEY")?);
+    let page = client.search_photos("ocean", &SearchParams::new().per_page(10)).await?;
+    let downloads = DownloadManager::new(4);
+    let files = downloads
+        .batch_download_photos(&page.photos, "photos", ImageQuality::Large, None)
+        .await?;
+    println!("Downloaded {} photos", files.len());
+    Ok(())
+}
+```
+
+- The concurrency limit applies across single files and batches on one manager. Zero selects one.
+- Each batch uses the first occurrence of each ID and returns successful paths in input order.
+  Individual failures are logged and omitted. An empty result can mean every file failed.
+- Video batches require the requested quality. A single video download may fall back to
+  another MP4. HLS playlists are excluded.
+- A partial transfer with a known length and strong ETag can resume once during the call.
+  A full response restarts the transfer. A new call starts fresh because an existing file
+  may represent another quality. Progress callbacks run inline and can restart from zero.
+- The manager writes a temporary file in the destination directory and renames it after
+  a complete transfer. An error or cancellation before the rename leaves the previous
+  destination intact. Concurrent calls targeting one filename use the last successful
+  rename. Replacement uses the temporary file's permissions and does not guarantee
+  persistence across power loss.
+
 ## Documentation
 
 For detailed documentation, please refer to [Documentation](https://docs.rs/pexels-api).

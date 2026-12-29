@@ -40,9 +40,7 @@ impl Featured {
     /// Fetches the featured collections data from the Pexels API.
     pub async fn fetch(&self, client: &Pexels) -> Result<CollectionsResponse, PexelsError> {
         let url = self.create_uri()?;
-        let response = client.make_request(url.as_str()).await?;
-        let collection_response: CollectionsResponse = serde_json::from_value(response)?;
-        Ok(collection_response)
+        client.make_request(&url).await
     }
 }
 

@@ -1,12 +1,12 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
-use futures::stream::StreamExt;
-use reqwest::header::HeaderMap;
-use reqwest::{header, Client};
+use futures::{stream, StreamExt};
+use reqwest::{header, Client, Response, StatusCode};
+use tempfile::NamedTempFile;
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::Semaphore;
 
 use crate::models::{Photo, Video};
@@ -33,90 +33,61 @@ pub enum VideoQuality {
     Tiny,
 }
 
-/// The type of progress callback function
+/// Bytes received and expected for one file (zero if unknown). Callbacks run inline.
 pub type ProgressCallback = fn(current: u64, total: u64);
 
 /// Result type alias
 type Result<T> = std::result::Result<T, PexelsError>;
 
+/// Downloads share one concurrency limit, including simultaneous batches.
+/// Existing files are replaced only after a complete, nonempty transfer.
 pub struct DownloadManager {
     client: Client,
     max_concurrent: usize,
+    permits: Semaphore,
 }
 
 impl DownloadManager {
-    /// Create a new 'DownloadManager' and specify the maximum number of concurrent downloads
-    /// The default timeout is set to 60 seconds
-    ///
-    /// # Arguments
-    /// * `max_concurrent` - Maximum number of concurrent downloads
+    /// Use a 60-second request timeout. A zero concurrency limit means one download.
     pub fn new(max_concurrent: usize) -> Self {
         let client = Client::builder()
             .timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(20)
             .build()
             .unwrap_or_default();
-
-        Self { client, max_concurrent }
+        Self::with_client(client, max_concurrent)
     }
 
-    /// Create a 'DownloadManager' with a custom 'Client'
+    /// Use a custom HTTP client. A zero concurrency limit means one download.
     pub fn with_client(client: Client, max_concurrent: usize) -> Self {
-        Self { client, max_concurrent }
+        let max_concurrent = max_concurrent.clamp(1, Semaphore::MAX_PERMITS);
+        Self { client, max_concurrent, permits: Semaphore::new(max_concurrent) }
     }
 
-    /// Download the photos from the given URL and save to the specified output directory
-    /// Resumable upload is supported
-    ///
-    /// # Arguments
-    /// * `photo` - Photos to download
-    /// * `output_dir` - Output directory
-    /// * `quality` - Download quality
-    ///
-    /// # Returns
-    /// The path to download the file
+    /// Download a photo to `photo_<id>.jpg`.
     pub async fn download_photo<P: AsRef<Path>>(
         &self,
         photo: &Photo,
         output_dir: P,
         quality: ImageQuality,
     ) -> Result<PathBuf> {
-        let url = self.get_photo_url(photo, quality);
-        let file_name = format!("photo_{}.jpg", photo.id);
-        self.download_file(&url, output_dir, &file_name).await
+        let path = output_dir.as_ref().join(format!("photo_{}.jpg", photo.id));
+        self.download_file(self.get_photo_url(photo, quality), path, None).await
     }
 
-    /// Download the video from the given URL and save to the specified output directory
-    /// Resumable upload is supported
-    ///
-    /// # Arguments
-    /// * `video` - Video to download
-    /// * `output_dir` - Output directory
-    /// * `quality` - Download quality
-    ///
-    /// # Returns
-    /// The path to download the file
+    /// Download a video to `video_<id>.mp4`. Fall back to another MP4 when needed.
     pub async fn download_video<P: AsRef<Path>>(
         &self,
         video: &Video,
         output_dir: P,
         quality: VideoQuality,
     ) -> Result<PathBuf> {
-        let url = self.get_video_url(video, quality);
-        let file_name = format!("video_{}.mp4", video.id);
-        self.download_file(&url, output_dir, &file_name).await
+        let url = video_url(video, quality, true)?;
+        let path = output_dir.as_ref().join(format!("video_{}.mp4", video.id));
+        self.download_file(url, path, None).await
     }
 
-    /// Download photos in batches
-    ///
-    /// # Arguments
-    /// * `photos` - A list of photos to download
-    /// * `output_dir` - Output directory
-    /// * `quality` - Download quality
-    /// * `progress_callback` - Optional progress callback function
-    ///
-    /// # Returns
-    /// A list of files that have been successfully downloaded
+    /// Download each distinct photo ID once, returning successful paths in input order.
     pub async fn batch_download_photos<P: AsRef<Path>>(
         &self,
         photos: &[Photo],
@@ -124,120 +95,17 @@ impl DownloadManager {
         quality: ImageQuality,
         progress_callback: Option<ProgressCallback>,
     ) -> Result<Vec<PathBuf>> {
-        let output_dir = output_dir.as_ref().to_path_buf();
-        let semaphore = Arc::new(Semaphore::new(self.max_concurrent));
-
-        let mut handles = Vec::with_capacity(photos.len());
-
-        for photo in photos {
-            let permit = Arc::clone(&semaphore).acquire_owned();
-            let photo = photo.clone();
-            let dir = output_dir.clone();
-            let client = self.client.clone();
-            let callback = progress_callback;
-
-            let handle = tokio::spawn(async move {
-                let _permit = permit.await.map_err(|_| PexelsError::AsyncError)?;
-
-                let url = match quality {
-                    ImageQuality::Original => &photo.src.original,
-                    ImageQuality::Large2x => &photo.src.large2x,
-                    ImageQuality::Large => &photo.src.large,
-                    ImageQuality::Medium => &photo.src.medium,
-                    ImageQuality::Small => &photo.src.small,
-                    ImageQuality::Portrait => &photo.src.portrait,
-                    ImageQuality::Landscape => &photo.src.landscape,
-                    ImageQuality::Tiny => &photo.src.tiny,
-                };
-
-                let file_name = format!("photo_{}.jpg", photo.id);
-                let path = dir.join(&file_name);
-
-                // Make sure the directory exists
-                if !dir.exists() {
-                    fs::create_dir_all(&dir).await?;
-                }
-
-                // Resumable upload logic
-                let mut headers = HeaderMap::new();
-                let mut range_start = 0;
-
-                if path.exists() {
-                    if let Ok(metadata) = fs::metadata(&path).await {
-                        range_start = metadata.len();
-                        headers.insert(
-                            header::RANGE,
-                            format!("bytes={range_start}-").parse().unwrap(),
-                        );
-                    }
-                }
-
-                // Download the file
-                let response = client.get(url).headers(headers).send().await?;
-
-                if !response.status().is_success() {
-                    return Err(PexelsError::DownloadError(format!(
-                        "Failed to download file: {}",
-                        response.status()
-                    )));
-                }
-
-                // Get the file size
-                let total_size = response.content_length().unwrap_or(0) + range_start;
-
-                let mut file = if range_start > 0 {
-                    fs::OpenOptions::new().append(true).open(&path).await?
-                } else {
-                    fs::File::create(&path).await?
-                };
-
-                let mut stream = response.bytes_stream();
-                let mut downloaded = range_start;
-
-                while let Some(chunk) = stream.next().await {
-                    let chunk = chunk?;
-                    file.write_all(&chunk).await?;
-
-                    downloaded += chunk.len() as u64;
-
-                    // Call progress callback (if provided)
-                    if let Some(cb) = callback {
-                        cb(downloaded, total_size);
-                    }
-                }
-
-                Ok::<PathBuf, PexelsError>(path)
-            });
-
-            handles.push(handle);
-        }
-
-        // wait for all downloads to complete
-        let results = futures::future::join_all(handles).await;
-
-        // Process the results
-        let mut successful_downloads = Vec::new();
-        for result in results {
-            match result {
-                Ok(Ok(path)) => successful_downloads.push(path),
-                Ok(Err(e)) => eprintln!("Download error: {e}"),
-                Err(e) => eprintln!("Task join error: {e}"),
-            }
-        }
-
-        Ok(successful_downloads)
+        let output_dir = output_dir.as_ref();
+        self.batch(
+            photos,
+            |photo| (photo.id, Ok(self.get_photo_url(photo, quality))),
+            |id| output_dir.join(format!("photo_{id}.jpg")),
+            progress_callback,
+        )
+        .await
     }
 
-    /// Download videos in batches
-    ///
-    /// # Arguments
-    /// * `videos` - A list of videos to download
-    /// * `output_dir` - Output directory
-    /// * `quality` - Download quality
-    /// * `progress_callback` - Optional progress callback function
-    ///
-    /// # Returns
-    /// A list of files that have been successfully downloaded
+    /// Download distinct video IDs with the requested quality, returning successes in input order.
     pub async fn batch_download_videos<P: AsRef<Path>>(
         &self,
         videos: &[Video],
@@ -245,262 +113,201 @@ impl DownloadManager {
         quality: VideoQuality,
         progress_callback: Option<ProgressCallback>,
     ) -> Result<Vec<PathBuf>> {
-        let output_dir = output_dir.as_ref().to_path_buf();
-        let semaphore = Arc::new(Semaphore::new(self.max_concurrent));
-
-        let mut handles = Vec::with_capacity(videos.len());
-
-        for video in videos {
-            let permit = Arc::clone(&semaphore).acquire_owned();
-            let video = video.clone();
-            let dir = output_dir.clone();
-            let client = self.client.clone();
-            let callback = progress_callback;
-
-            let handle = tokio::spawn(async move {
-                let _permit = permit.await.map_err(|_| PexelsError::AsyncError)?;
-
-                // 获取对应质量的视频 URL
-                let video_file = video
-                    .video_files
-                    .iter()
-                    .find(|file| match quality {
-                        VideoQuality::HD => file.quality == "hd" || file.quality == "HD",
-                        VideoQuality::SD => file.quality == "sd",
-                        VideoQuality::Tiny => {
-                            file.file_type == "video/mp4"
-                                && (file.width.unwrap_or(0) <= 640
-                                    || file.height.unwrap_or(0) <= 360)
-                        }
-                    })
-                    .ok_or_else(|| {
-                        PexelsError::DownloadError("No suitable video file found".to_string())
-                    })?;
-
-                let url = &video_file.link;
-                let file_name = format!("video_{}.mp4", video.id);
-                let path = dir.join(&file_name);
-
-                // Make sure the directory exists
-                if !dir.exists() {
-                    fs::create_dir_all(&dir).await?;
-                }
-
-                // Resumable upload logic
-                let mut headers = HeaderMap::new();
-                let mut range_start = 0;
-
-                if path.exists() {
-                    if let Ok(metadata) = fs::metadata(&path).await {
-                        range_start = metadata.len();
-                        headers.insert(
-                            header::RANGE,
-                            format!("bytes={range_start}-").parse().unwrap(),
-                        );
-                    }
-                }
-
-                // Download the file
-                let response = client.get(url).headers(headers).send().await?;
-
-                if !response.status().is_success() {
-                    return Err(PexelsError::DownloadError(format!(
-                        "Failed to download file: {}",
-                        response.status()
-                    )));
-                }
-
-                // Get the file size
-                let total_size = response.content_length().unwrap_or(0) + range_start;
-
-                let mut file = if range_start > 0 {
-                    fs::OpenOptions::new().append(true).open(&path).await?
-                } else {
-                    fs::File::create(&path).await?
-                };
-
-                let mut stream = response.bytes_stream();
-                let mut downloaded = range_start;
-
-                while let Some(chunk) = stream.next().await {
-                    let chunk = chunk?;
-                    file.write_all(&chunk).await?;
-
-                    downloaded += chunk.len() as u64;
-
-                    // Call progress callback (if provided)
-                    if let Some(cb) = callback {
-                        cb(downloaded, total_size);
-                    }
-                }
-
-                Ok::<PathBuf, PexelsError>(path)
-            });
-
-            handles.push(handle);
-        }
-
-        // Wait for all downloads to complete
-        let results = futures::future::join_all(handles).await;
-
-        // Process the results
-        let mut successful_downloads = Vec::new();
-        for result in results {
-            match result {
-                Ok(Ok(path)) => successful_downloads.push(path),
-                Ok(Err(e)) => eprintln!("Download error: {e}"),
-                Err(e) => eprintln!("Task join error: {e}"),
-            }
-        }
-
-        Ok(successful_downloads)
+        let output_dir = output_dir.as_ref();
+        self.batch(
+            videos,
+            |video| (video.id, video_url(video, quality, false)),
+            |id| output_dir.join(format!("video_{id}.mp4")),
+            progress_callback,
+        )
+        .await
     }
 
-    /// Download a single file
-    ///
-    /// # Arguments
-    /// * `url` - File URL
-    /// * `output_dir` - Output directory
-    /// * `file_name` - Filename
-    ///
-    /// # Returns
-    /// The path to download the file
-    async fn download_file<P: AsRef<Path>>(
+    async fn batch<T>(
+        &self,
+        items: &[T],
+        job: impl Fn(&T) -> (u64, Result<&str>),
+        path: impl Fn(u64) -> PathBuf,
+        progress: Option<ProgressCallback>,
+    ) -> Result<Vec<PathBuf>> {
+        let mut seen = HashSet::new();
+        let jobs = (0..items.len()).filter_map(|index| {
+            let (id, url) = job(&items[index]);
+            if !seen.insert(id) {
+                return None;
+            }
+            let path = &path;
+            Some(async move {
+                let result = match url {
+                    Ok(url) => self.download_file(url, path(id), progress).await,
+                    Err(error) => Err(error),
+                };
+                (index, id, result)
+            })
+        });
+        let mut pending = stream::iter(jobs).buffer_unordered(self.max_concurrent);
+        let mut completed = vec![None; items.len()];
+        while let Some((index, id, result)) = pending.next().await {
+            match result {
+                Ok(path) => completed[index] = Some(path),
+                Err(PexelsError::RequestError(error)) => {
+                    eprintln!("Download {id} failed: {}", error.without_url());
+                }
+                Err(error) => eprintln!("Download {id} failed: {error}"),
+            }
+        }
+        Ok(completed.into_iter().flatten().collect())
+    }
+
+    async fn download_file(
         &self,
         url: &str,
-        output_dir: P,
-        file_name: &str,
+        path: PathBuf,
+        progress: Option<ProgressCallback>,
     ) -> Result<PathBuf> {
-        let output_dir = output_dir.as_ref().to_path_buf();
-        let path = output_dir.join(file_name);
+        let _permit = self.permits.acquire().await.map_err(|_| PexelsError::AsyncError)?;
+        let get = || self.client.get(url).header(header::ACCEPT_ENCODING, "identity");
+        let mut response = get().send().await?;
+        let mut retried = false;
 
-        // Make sure the directory exists
-        if !output_dir.exists() {
-            fs::create_dir_all(&output_dir).await?;
-        }
-
-        // Resumable upload logic
-        let mut headers = HeaderMap::new();
-        let mut range_start = 0;
-
-        if path.exists() {
-            if let Ok(metadata) = fs::metadata(&path).await {
-                range_start = metadata.len();
-                headers.insert(header::RANGE, format!("bytes={range_start}-").parse().unwrap());
+        // A 200 response to If-Range restarts in a fresh temporary file.
+        'restart: loop {
+            if response.status() != StatusCode::OK
+                || response.headers().contains_key(header::CONTENT_RANGE)
+                || !identity_encoding(&response)
+            {
+                return Err(PexelsError::DownloadError(format!(
+                    "Unexpected download response: {}",
+                    response.status()
+                )));
             }
-        }
-
-        // Send a request
-        let response = self.client.get(url).headers(headers).send().await?;
-
-        if !response.status().is_success() {
-            return Err(PexelsError::DownloadError(format!(
-                "Failed to download file: {}",
-                response.status()
-            )));
-        }
-
-        // Get the file size
-        let _total_size = response.content_length().unwrap_or(0) + range_start;
-
-        let mut file = if range_start > 0 {
-            fs::OpenOptions::new().append(true).open(&path).await?
-        } else {
-            fs::File::create(&path).await?
-        };
-
-        let mut stream = response.bytes_stream();
-
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            file.write_all(&chunk).await?;
-        }
-
-        Ok(path)
-    }
-
-    /// Get the photo URL
-    fn get_photo_url(&self, photo: &Photo, quality: ImageQuality) -> String {
-        match quality {
-            ImageQuality::Original => photo.src.original.clone(),
-            ImageQuality::Large2x => photo.src.large2x.clone(),
-            ImageQuality::Large => photo.src.large.clone(),
-            ImageQuality::Medium => photo.src.medium.clone(),
-            ImageQuality::Small => photo.src.small.clone(),
-            ImageQuality::Portrait => photo.src.portrait.clone(),
-            ImageQuality::Landscape => photo.src.landscape.clone(),
-            ImageQuality::Tiny => photo.src.tiny.clone(),
-        }
-    }
-
-    /// Get the video URL
-    fn get_video_url(&self, video: &Video, quality: VideoQuality) -> String {
-        let video_file = video
-            .video_files
-            .iter()
-            .find(|file| match quality {
-                VideoQuality::HD => file.quality == "hd" || file.quality == "HD",
-                VideoQuality::SD => file.quality == "sd",
-                VideoQuality::Tiny => {
-                    file.file_type == "video/mp4"
-                        && (file.width.unwrap_or(0) <= 640 || file.height.unwrap_or(0) <= 360)
-                }
+            let total = response.content_length();
+            let dir = path.parent().unwrap_or(Path::new(".")).to_owned();
+            let temp = tokio::task::spawn_blocking(move || {
+                std::fs::create_dir_all(&dir)?;
+                NamedTempFile::new_in(dir)
             })
-            .unwrap_or_else(|| {
-                // If you can't find the specified quality, return the first video file
-                video.video_files.first().unwrap_or_else(|| {
-                    panic!("No video files available for video ID: {}", video.id)
-                })
-            });
-
-        video_file.link.clone()
+            .await
+            .map_err(|_| PexelsError::AsyncError)??;
+            let (file, temporary_path) = temp.into_parts();
+            let mut writer = BufWriter::with_capacity(64 * 1024, fs::File::from_std(file));
+            let mut received = 0_u64;
+            loop {
+                let chunk = match response.chunk().await {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => break,
+                    Err(error) if !retried => {
+                        retried = true;
+                        response = resume(get(), &response, received, total, error).await?;
+                        if response.status() == StatusCode::OK {
+                            continue 'restart;
+                        }
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                received += chunk.len() as u64;
+                if total.is_some_and(|n| received > n) {
+                    return Err(PexelsError::DownloadError("Excess download data".into()));
+                }
+                writer.write_all(&chunk).await?;
+                if let Some(callback) = progress {
+                    std::panic::catch_unwind(|| callback(received, total.unwrap_or(0)))
+                        .map_err(|_| PexelsError::AsyncError)?;
+                }
+            }
+            if received == 0 || total.is_some_and(|size| received != size) {
+                return Err(PexelsError::DownloadError("Incomplete download".into()));
+            }
+            writer.flush().await?;
+            drop(writer);
+            // Commit in the same poll. A detached rename could overwrite a later
+            // download after the caller cancelled this one and released its permit.
+            temporary_path.persist(&path).map_err(|e| e.error)?;
+            return Ok(path);
+        }
     }
+
+    fn get_photo_url<'a>(&self, photo: &'a Photo, quality: ImageQuality) -> &'a str {
+        match quality {
+            ImageQuality::Original => &photo.src.original,
+            ImageQuality::Large2x => &photo.src.large2x,
+            ImageQuality::Large => &photo.src.large,
+            ImageQuality::Medium => &photo.src.medium,
+            ImageQuality::Small => &photo.src.small,
+            ImageQuality::Portrait => &photo.src.portrait,
+            ImageQuality::Landscape => &photo.src.landscape,
+            ImageQuality::Tiny => &photo.src.tiny,
+        }
+    }
+}
+
+fn identity_encoding(response: &Response) -> bool {
+    response
+        .headers()
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .all(|value| value.as_bytes().eq_ignore_ascii_case(b"identity"))
+}
+
+// Only join two responses when the origin confirms the exact same representation.
+async fn resume(
+    request: reqwest::RequestBuilder,
+    original: &Response,
+    received: u64,
+    total: Option<u64>,
+    error: reqwest::Error,
+) -> Result<Response> {
+    let Some(size) = total.filter(|&n| received > 0 && received < n) else {
+        return Err(error.into());
+    };
+    let Some(tag) = original.headers().get(header::ETAG).filter(|tag| {
+        let bytes = tag.as_bytes();
+        matches!(bytes, [b'"', inner @ .., b'"'] if !inner.contains(&b'"'))
+    }) else {
+        return Err(error.into());
+    };
+    let next = request
+        .header(header::RANGE, format!("bytes={received}-"))
+        .header(header::IF_RANGE, tag.clone())
+        .send()
+        .await?;
+    if next.status() == StatusCode::OK {
+        return Ok(next);
+    }
+    let range = format!("bytes {received}-{}/{size}", size - 1);
+    if next.status() != StatusCode::PARTIAL_CONTENT
+        || next.url() != original.url()
+        || !identity_encoding(&next)
+        || next.headers().get(header::CONTENT_RANGE).is_none_or(|value| value != range.as_str())
+        || next.headers().get(header::ETAG) != Some(tag)
+        || next.content_length().is_some_and(|len| len != size - received)
+    {
+        return Err(PexelsError::DownloadError("Invalid resume response".into()));
+    }
+    Ok(next)
+}
+
+fn video_url(video: &Video, quality: VideoQuality, fallback: bool) -> Result<&str> {
+    let mut files = video.video_files.iter().filter(|file| {
+        file.file_type.eq_ignore_ascii_case("video/mp4")
+            && !file.quality.eq_ignore_ascii_case("hls")
+    });
+    let first = files.clone().next();
+    files
+        .find(|file| match quality {
+            VideoQuality::HD => file.quality.eq_ignore_ascii_case("hd"),
+            VideoQuality::SD => file.quality.eq_ignore_ascii_case("sd"),
+            VideoQuality::Tiny => {
+                file.width.is_some_and(|w| w <= 640) || file.height.is_some_and(|h| h <= 360)
+            }
+        })
+        .or(if fallback { first } else { None })
+        .map(|file| file.link.as_str())
+        .ok_or_else(|| {
+            PexelsError::DownloadError(format!("No suitable MP4 for video {}", video.id))
+        })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::models::PhotoSources;
-    use tokio::test;
-
-    // Simulate the Photo data structure
-    fn mock_photo() -> Photo {
-        Photo {
-            id: 1,
-            width: 800,
-            height: 600,
-            url: "https://www.pexels.com/photo/1".to_string(),
-            photographer: "Test Photographer".to_string(),
-            photographer_url: Some("https://www.pexels.com/photographer".to_string()),
-            photographer_id: Some(1),
-            avg_color: Some("#FFFFFF".to_string()),
-            src: PhotoSources {
-                original: "https://images.pexels.com/photos/1/original.jpg".to_string(),
-                large2x: "https://images.pexels.com/photos/1/large2x.jpg".to_string(),
-                large: "https://images.pexels.com/photos/1/large.jpg".to_string(),
-                medium: "https://images.pexels.com/photos/1/medium.jpg".to_string(),
-                small: "https://images.pexels.com/photos/1/small.jpg".to_string(),
-                portrait: "https://images.pexels.com/photos/1/portrait.jpg".to_string(),
-                landscape: "https://images.pexels.com/photos/1/landscape.jpg".to_string(),
-                tiny: "https://images.pexels.com/photos/1/tiny.jpg".to_string(),
-            },
-            liked: Some(false),
-            alt: Some("Test Photo".to_string()),
-        }
-    }
-
-    #[test]
-    async fn test_get_photo_url() {
-        let manager = DownloadManager::new(5);
-        let photo = mock_photo();
-
-        assert_eq!(
-            manager.get_photo_url(&photo, ImageQuality::Original),
-            "https://images.pexels.com/photos/1/original.jpg"
-        );
-        assert_eq!(
-            manager.get_photo_url(&photo, ImageQuality::Large2x),
-            "https://images.pexels.com/photos/1/large2x.jpg"
-        );
-    }
-}
+mod tests;

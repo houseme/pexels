@@ -35,9 +35,7 @@ impl Collections {
     /// Fetches the collections data from the Pexels API.
     pub async fn fetch(&self, client: &Pexels) -> Result<CollectionsResponse, PexelsError> {
         let url = self.create_uri()?;
-        let response = client.make_request(url.as_str()).await?;
-        let collections_response: CollectionsResponse = serde_json::from_value(response)?;
-        Ok(collections_response)
+        client.make_request(&url).await
     }
 }
 

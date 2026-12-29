@@ -4,6 +4,9 @@
 
 ### Added
 
+- Exported `ImageQuality` and `VideoQuality` for `DownloadManager`.
+- Added a reproducible photo-page decode benchmark (`cargo bench -p pexels-api --bench decode`).
+
 - Exposed typed client responses and optional video file metadata, photo likes and video page URLs.
 - Added CLI commands for curated photos, popular videos and featured collections, plus search filters and collection IDs.
 
@@ -15,6 +18,11 @@
 - Handled HLS and missing video metadata in builder responses and reported HTTP errors before decoding.
 
 ### Changed
+
+- Decode builder responses directly into their Rust types with a 30-second request timeout.
+- Bound concurrent transfers across batches, deduplicate IDs and publish completed files by rename.
+- Resume interrupted transfers only within a call using a strong ETag and a verified byte range.
+  Pre-existing files are no longer treated as partial downloads.
 
 - Split CI tests into default offline-safe tests and optional live Pexels API tests that run only when `PEXELS_API_KEY` is configured.
 

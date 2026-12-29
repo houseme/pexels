@@ -27,9 +27,7 @@ impl FetchVideo {
     /// Fetches the video data from the Pexels API.
     pub async fn fetch(&self, client: &Pexels) -> Result<Video, PexelsError> {
         let url = self.create_uri()?;
-        let response = client.make_request(url.as_str()).await?;
-        let video: Video = serde_json::from_value(response)?;
-        Ok(video)
+        client.make_request(&url).await
     }
 }
 

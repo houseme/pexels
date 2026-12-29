@@ -115,14 +115,13 @@ pub use search::{
     CollectionMediaParams, PaginationParams, PopularVideoParams, SearchParams, VideoSearchParams,
 };
 
-pub use download::DownloadManager;
-pub use download::ProgressCallback;
+pub use download::{DownloadManager, ImageQuality, ProgressCallback, VideoQuality};
 
 use reqwest::Error as ReqwestError;
 /// import crate
 use reqwest::{Client, StatusCode};
+use serde::de::DeserializeOwned;
 use serde_json::Error as JSONError;
-use serde_json::Value;
 use std::env::VarError;
 use std::fmt::Display;
 use std::str::FromStr;
@@ -596,7 +595,11 @@ impl Pexels {
     /// }
     /// ```         
     pub fn new(api_key: String) -> Self {
-        Pexels { client: Client::new(), api_key }
+        let client = Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_default();
+        Pexels { client, api_key }
     }
 
     /// Sends an HTTP GET request to the specified URL and returns the JSON response.
@@ -604,10 +607,10 @@ impl Pexels {
     ///
     /// # Errors
     /// Returns a `PexelsError` if the request fails or the response cannot be parsed as JSON.
-    async fn make_request(&self, url: &str) -> Result<Value, PexelsError> {
+    async fn make_request<T: DeserializeOwned>(&self, url: &str) -> Result<T, PexelsError> {
         let response = self.client.get(url).header("Authorization", &self.api_key).send().await?;
         match response.status() {
-            StatusCode::OK => Ok(response.json().await?),
+            StatusCode::OK => Ok(serde_json::from_slice(&response.bytes().await?)?),
             StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".into())),
             StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
             StatusCode::NOT_FOUND => Err(PexelsError::NotFound("Resource not found".into())),
@@ -940,7 +943,7 @@ mod tests {
         let api_key = std::env::var("PEXELS_API_KEY").expect("PEXELS_API_KEY not set");
         let client = Pexels::new(api_key);
         let url = "https://api.pexels.com/v1/curated";
-        let response = client.make_request(url).await;
+        let response = client.make_request::<PhotosResponse>(url).await;
         assert!(response.is_ok());
     }
 
@@ -967,10 +970,22 @@ mod tests {
             }
         });
         let client = Pexels::new("test-key".into());
-        assert!(matches!(client.make_request(&url).await, Err(PexelsError::AuthError(_))));
-        assert!(matches!(client.make_request(&url).await, Err(PexelsError::NotFound(_))));
-        assert!(matches!(client.make_request(&url).await, Err(PexelsError::RateLimitError)));
-        assert!(matches!(client.make_request(&url).await, Err(PexelsError::ApiError(_))));
+        assert!(matches!(
+            client.make_request::<PhotosResponse>(&url).await,
+            Err(PexelsError::AuthError(_))
+        ));
+        assert!(matches!(
+            client.make_request::<PhotosResponse>(&url).await,
+            Err(PexelsError::NotFound(_))
+        ));
+        assert!(matches!(
+            client.make_request::<PhotosResponse>(&url).await,
+            Err(PexelsError::RateLimitError)
+        ));
+        assert!(matches!(
+            client.make_request::<PhotosResponse>(&url).await,
+            Err(PexelsError::ApiError(_))
+        ));
         server.join().unwrap();
     }
 

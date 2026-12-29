@@ -28,9 +28,7 @@ impl FetchPhoto {
     /// Fetches the photo data from the Pexels API using the provided client.
     pub async fn fetch(&self, client: &Pexels) -> Result<Photo, PexelsError> {
         let url = self.create_uri()?;
-        let response = client.make_request(url.as_str()).await?;
-        let photo: Photo = serde_json::from_value(response)?;
-        Ok(photo)
+        client.make_request(&url).await
     }
 }
 

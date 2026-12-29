@@ -63,9 +63,7 @@ impl Media {
     /// Fetches the media data from the Pexels API.
     pub async fn fetch(&self, client: &Pexels) -> Result<MediaResponse, PexelsError> {
         let url = self.create_uri()?;
-        let response = client.make_request(url.as_str()).await?;
-        let media_response: MediaResponse = serde_json::from_value(response)?;
-        Ok(media_response)
+        client.make_request(&url).await
     }
 }
 
