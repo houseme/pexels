@@ -16,10 +16,10 @@ readme = "README.md"
 pexels-api.workspace = true
 clap.workspace = true
 dotenvy.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "net", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "time"] }
 
 [[bin]]
 name = "pexels-cli"

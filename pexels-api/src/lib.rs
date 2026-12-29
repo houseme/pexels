@@ -155,7 +155,8 @@ const PEXELS_API: &str = "https://api.pexels.com";
 /// let orientation = Orientation::from_str("landscape").unwrap();
 /// assert_eq!(orientation, Orientation::Landscape);
 /// ```
-#[derive(PartialEq, Debug, Clone)]
+#[derive(PartialEq, Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Orientation {
     Landscape,
     Portrait,
@@ -187,12 +188,7 @@ impl FromStr for Orientation {
 
 impl Display for Orientation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let str = match self {
-            Orientation::Landscape => "landscape".to_string(),
-            Orientation::Portrait => "portrait".to_string(),
-            Orientation::Square => "square".to_string(),
-        };
-        write!(f, "{str}")
+        f.write_str(self.as_str())
     }
 }
 
@@ -207,7 +203,8 @@ impl Display for Orientation {
 /// let sort = MediaSort::from_str("asc").unwrap();
 /// assert_eq!(sort, MediaSort::Asc);
 /// ```
-#[derive(PartialEq, Debug, Clone)]
+#[derive(PartialEq, Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MediaSort {
     Asc,
     Desc,
@@ -249,10 +246,13 @@ impl FromStr for MediaSort {
 ///     Err(e) => eprintln!("Error parsing media type: {:?}", e),
 /// }
 /// ```
-#[derive(PartialEq, Debug, Clone)]
+#[derive(PartialEq, Debug, Clone, serde::Serialize)]
 pub enum MediaType {
+    #[serde(rename = "photos")]
     Photo,
+    #[serde(rename = "videos")]
     Video,
+    #[serde(rename = "")]
     Empty,
 }
 
@@ -408,7 +408,8 @@ impl FromStr for Locale {
 /// let size = Size::from_str("large").unwrap();
 /// assert_eq!(size, Size::Large);
 /// ```
-#[derive(PartialEq, Debug, Clone)]
+#[derive(PartialEq, Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Size {
     Large,
     Medium,
@@ -440,12 +441,7 @@ impl FromStr for Size {
 
 impl Display for Size {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let str = match self {
-            Size::Large => "large".to_string(),
-            Size::Medium => "medium".to_string(),
-            Size::Small => "small".to_string(),
-        };
-        write!(f, "{str}")
+        f.write_str(self.as_str())
     }
 }
 
@@ -610,7 +606,7 @@ impl Pexels {
     async fn make_request<T: DeserializeOwned>(&self, url: &str) -> Result<T, PexelsError> {
         let response = self.client.get(url).header("Authorization", &self.api_key).send().await?;
         match response.status() {
-            StatusCode::OK => Ok(serde_json::from_slice(&response.bytes().await?)?),
+            StatusCode::OK => client::decode_json(response).await,
             StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".into())),
             StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
             StatusCode::NOT_FOUND => Err(PexelsError::NotFound("Resource not found".into())),

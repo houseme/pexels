@@ -4,15 +4,11 @@ use crate::{
 };
 use url::Url;
 
-pub(crate) fn collection_url(base: &str, id: &str) -> Result<Url, PexelsError> {
+pub(crate) fn validate_id(id: &str) -> Result<(), PexelsError> {
     if id.trim().is_empty() || matches!(id, "." | "..") {
         return Err(PexelsError::InvalidParameter("Expected a collection ID".into()));
     }
-    let mut url = Url::parse(&format!("{base}/{PEXELS_COLLECTIONS_PATH}"))?;
-    url.path_segments_mut()
-        .map_err(|_| PexelsError::InvalidParameter("Expected a base URL".into()))?
-        .push(id);
-    Ok(url)
+    Ok(())
 }
 
 /// Represents a request to fetch media from a collection.
@@ -34,7 +30,12 @@ impl Media {
 
     /// Constructs the URI for the media request based on the builder's parameters.
     pub fn create_uri(&self) -> crate::BuilderResult {
-        let mut url = collection_url(&format!("{PEXELS_API}/{PEXELS_VERSION}"), &self.id)?;
+        validate_id(&self.id)?;
+        let mut url =
+            Url::parse(&format!("{PEXELS_API}/{PEXELS_VERSION}/{PEXELS_COLLECTIONS_PATH}"))?;
+        url.path_segments_mut()
+            .map_err(|_| PexelsError::InvalidParameter("Expected a base URL".into()))?
+            .push(&self.id);
 
         if let Some(r#type) = &self.r#type {
             match r#type {

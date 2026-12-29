@@ -1,4 +1,5 @@
-use reqwest::{header, Client, StatusCode};
+use reqwest::{header, Client, RequestBuilder, Response, StatusCode};
+use serde::de::DeserializeOwned;
 use std::time::Duration;
 use url::Url;
 
@@ -12,6 +13,9 @@ use crate::PexelsError;
 ///
 /// This client provides methods to interact with all endpoints of the Pexels API
 /// and handles authentication, request building and response parsing.
+/// Clones share the connection pool. JSON responses are limited to 16 MiB.
+/// Searches require a non-blank query. Page numbers start at 1 and page size is 1–80.
+#[derive(Clone)]
 pub struct PexelsClient {
     /// API key for authentication with Pexels API
     api_key: String,
@@ -20,7 +24,7 @@ pub struct PexelsClient {
     client: Client,
 
     /// Base URL for the Pexels API
-    base_url: String,
+    base_url: Result<Url, url::ParseError>,
 }
 
 impl PexelsClient {
@@ -42,13 +46,7 @@ impl PexelsClient {
     /// let client = PexelsClient::new("your_api_key");
     /// ```
     pub fn new<S: Into<String>>(api_key: S) -> Self {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(10)
-            .build()
-            .unwrap_or_default();
-
-        Self { api_key: api_key.into(), client, base_url: "https://api.pexels.com/v1".to_string() }
+        Self::with_config(api_key, 30, 10)
     }
 
     /// Creates a new PexelsClient with custom configuration
@@ -73,7 +71,7 @@ impl PexelsClient {
             .build()
             .unwrap_or_default();
 
-        Self { api_key: api_key.into(), client, base_url: "https://api.pexels.com/v1".to_string() }
+        Self { api_key: api_key.into(), client, base_url: Url::parse("https://api.pexels.com/v1") }
     }
 
     /// Sets a custom base URL for the Pexels API
@@ -86,7 +84,7 @@ impl PexelsClient {
     ///
     /// Self for method chaining
     pub fn with_base_url<S: Into<String>>(mut self, base_url: S) -> Self {
-        self.base_url = base_url.into().trim_end_matches('/').to_owned();
+        self.base_url = Url::parse(base_url.into().trim_end_matches('/'));
         self
     }
 
@@ -124,29 +122,12 @@ impl PexelsClient {
         query: &str,
         params: &SearchParams,
     ) -> Result<PhotosPage, PexelsError> {
-        let mut url = Url::parse(&format!("{}/search", self.base_url))?;
-
-        // Add query parameter
-        url.query_pairs_mut().append_pair("query", query);
-
-        // Add all search parameters
-        for (key, value) in params.to_query_params() {
-            url.query_pairs_mut().append_pair(&key, &value);
+        if query.trim().is_empty() {
+            return Err(PexelsError::InvalidParameter("Expected a non-empty query".into()));
         }
-
-        let response = self.send_request(url).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let photos_page: PhotosPage = response.json().await?;
-                Ok(photos_page)
-            }
-            StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".to_string())),
-            StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
-            status => {
-                Err(PexelsError::ApiError(format!("Search photos failed with status: {status}")))
-            }
-        }
+        validate_pagination(params.page, params.per_page)?;
+        let request = self.get(&["search"])?.query(&[("query", query)]).query(params);
+        self.send_request(request, "Search photos", None).await
     }
 
     /// Fetch curated/featured photos
@@ -162,23 +143,9 @@ impl PexelsClient {
         &self,
         params: &PaginationParams,
     ) -> Result<PhotosPage, PexelsError> {
-        let mut url = Url::parse(&format!("{}/curated", self.base_url))?;
-
-        self.append_query_params(&mut url, params.to_query_params());
-
-        let response = self.send_request(url).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let photos_page: PhotosPage = response.json().await?;
-                Ok(photos_page)
-            }
-            StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".to_string())),
-            StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
-            status => {
-                Err(PexelsError::ApiError(format!("Curated photos failed with status: {status}")))
-            }
-        }
+        validate_pagination(params.page, params.per_page)?;
+        let request = self.get(&["curated"])?.query(params);
+        self.send_request(request, "Curated photos", None).await
     }
 
     /// Get a specific photo by its ID
@@ -191,22 +158,9 @@ impl PexelsClient {
     ///
     /// A Result containing the photo or an error
     pub async fn get_photo(&self, id: u64) -> Result<Photo, PexelsError> {
-        let url = Url::parse(&format!("{}/photos/{}", self.base_url, id))?;
-
-        let response = self.send_request(url).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let photo: Photo = response.json().await?;
-                Ok(photo)
-            }
-            StatusCode::NOT_FOUND => {
-                Err(PexelsError::NotFound(format!("Photo with ID {id} not found")))
-            }
-            StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".to_string())),
-            StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
-            status => Err(PexelsError::ApiError(format!("Get photo failed with status: {status}"))),
-        }
+        let id = id.to_string();
+        let request = self.get(&["photos", &id])?;
+        self.send_request(request, "Get photo", Some(("Photo", &id))).await
     }
 
     /// Search for videos matching the specified query and parameters
@@ -224,26 +178,12 @@ impl PexelsClient {
         query: &str,
         params: &VideoSearchParams,
     ) -> Result<VideosPage, PexelsError> {
-        let mut url = Url::parse(&format!("{}/videos/search", self.base_url))?;
-
-        // Add query parameter
-        url.query_pairs_mut().append_pair("query", query);
-
-        self.append_query_params(&mut url, params.to_query_params());
-
-        let response = self.send_request(url).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let videos_page: VideosPage = response.json().await?;
-                Ok(videos_page)
-            }
-            StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".to_string())),
-            StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
-            status => {
-                Err(PexelsError::ApiError(format!("Search videos failed with status: {status}")))
-            }
+        if query.trim().is_empty() {
+            return Err(PexelsError::InvalidParameter("Expected a non-empty query".into()));
         }
+        validate_pagination(params.page, params.per_page)?;
+        let request = self.get(&["videos", "search"])?.query(&[("query", query)]).query(params);
+        self.send_request(request, "Search videos", None).await
     }
 
     /// Fetch popular videos
@@ -280,23 +220,9 @@ impl PexelsClient {
         {
             return Err(PexelsError::InvalidParameter("min_duration exceeds max_duration".into()));
         }
-        let mut url = Url::parse(&format!("{}/videos/popular", self.base_url))?;
-
-        self.append_query_params(&mut url, params.to_query_params());
-
-        let response = self.send_request(url).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let videos_page: VideosPage = response.json().await?;
-                Ok(videos_page)
-            }
-            StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".to_string())),
-            StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
-            status => {
-                Err(PexelsError::ApiError(format!("Popular videos failed with status: {status}")))
-            }
-        }
+        validate_pagination(params.page, params.per_page)?;
+        let request = self.get(&["videos", "popular"])?.query(params);
+        self.send_request(request, "Popular videos", None).await
     }
 
     /// Get a specific video by its ID
@@ -309,22 +235,9 @@ impl PexelsClient {
     ///
     /// A Result containing the video or an error
     pub async fn get_video(&self, id: u64) -> Result<Video, PexelsError> {
-        let url = Url::parse(&format!("{}/videos/videos/{}", self.base_url, id))?;
-
-        let response = self.send_request(url).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let video: Video = response.json().await?;
-                Ok(video)
-            }
-            StatusCode::NOT_FOUND => {
-                Err(PexelsError::NotFound(format!("Video with ID {id} not found")))
-            }
-            StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".to_string())),
-            StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
-            status => Err(PexelsError::ApiError(format!("Get video failed with status: {status}"))),
-        }
+        let id = id.to_string();
+        let request = self.get(&["videos", "videos", &id])?;
+        self.send_request(request, "Get video", Some(("Video", &id))).await
     }
 
     /// Get collections list
@@ -340,23 +253,9 @@ impl PexelsClient {
         &self,
         params: &PaginationParams,
     ) -> Result<CollectionsPage, PexelsError> {
-        let mut url = Url::parse(&format!("{}/collections", self.base_url))?;
-
-        self.append_query_params(&mut url, params.to_query_params());
-
-        let response = self.send_request(url).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let collections_page: CollectionsPage = response.json().await?;
-                Ok(collections_page)
-            }
-            StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".to_string())),
-            StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
-            status => {
-                Err(PexelsError::ApiError(format!("Get collections failed with status: {status}")))
-            }
-        }
+        validate_pagination(params.page, params.per_page)?;
+        let request = self.get(&["collections"])?.query(params);
+        self.send_request(request, "Get collections", None).await
     }
 
     /// Get featured collections list
@@ -372,23 +271,9 @@ impl PexelsClient {
         &self,
         params: &PaginationParams,
     ) -> Result<CollectionsPage, PexelsError> {
-        let mut url = Url::parse(&format!("{}/collections/featured", self.base_url))?;
-
-        self.append_query_params(&mut url, params.to_query_params());
-
-        let response = self.send_request(url).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let collections_page: CollectionsPage = response.json().await?;
-                Ok(collections_page)
-            }
-            StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".to_string())),
-            StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
-            status => Err(PexelsError::ApiError(format!(
-                "Get featured collections failed with status: {status}"
-            ))),
-        }
+        validate_pagination(params.page, params.per_page)?;
+        let request = self.get(&["collections", "featured"])?.query(params);
+        self.send_request(request, "Get featured collections", None).await
     }
 
     /// Get collection media items (photos and videos)
@@ -425,54 +310,184 @@ impl PexelsClient {
         id: &str,
         params: &CollectionMediaParams,
     ) -> Result<MediaPage, PexelsError> {
-        let mut url = crate::collections::media::collection_url(&self.base_url, id)?;
+        crate::collections::media::validate_id(id)?;
+        validate_pagination(params.page, params.per_page)?;
+        let request = self.get(&["collections", id])?.query(params);
+        self.send_request(request, "Get collection media", Some(("Collection", id))).await
+    }
 
-        self.append_query_params(&mut url, params.to_query_params());
+    fn get(&self, segments: &[&str]) -> Result<RequestBuilder, PexelsError> {
+        let mut url = self.base_url.clone()?;
+        url.path_segments_mut()
+            .map_err(|_| PexelsError::InvalidParameter("Expected a base URL".into()))?
+            .pop_if_empty()
+            .extend(segments);
+        Ok(self.client.get(url))
+    }
 
-        let response = self.send_request(url).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let media_page: MediaPage = response.json().await?;
-                Ok(media_page)
+    async fn send_request<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+        operation: &str,
+        resource: Option<(&str, &str)>,
+    ) -> Result<T, PexelsError> {
+        let response = request.header(header::AUTHORIZATION, &self.api_key).send().await?;
+        match (response.status(), resource) {
+            (StatusCode::OK, _) => decode_json(response).await,
+            (StatusCode::UNAUTHORIZED, _) => Err(PexelsError::AuthError("Invalid API key".into())),
+            (StatusCode::TOO_MANY_REQUESTS, _) => Err(PexelsError::RateLimitError),
+            (StatusCode::NOT_FOUND, Some((kind, id))) => {
+                Err(PexelsError::NotFound(format!("{kind} with ID {id} not found")))
             }
-            StatusCode::NOT_FOUND => {
-                Err(PexelsError::NotFound(format!("Collection with ID {id} not found")))
+            (status, _) => {
+                Err(PexelsError::ApiError(format!("{operation} failed with status: {status}")))
             }
-            StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".to_string())),
-            StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
-            status => Err(PexelsError::ApiError(format!(
-                "Get collection media failed with status: {status}"
-            ))),
         }
     }
+}
 
-    fn append_query_params(&self, url: &mut Url, params: Vec<(String, String)>) {
-        for (key, value) in params {
-            url.query_pairs_mut().append_pair(&key, &value);
+fn validate_pagination(page: Option<u32>, per_page: Option<u32>) -> Result<(), PexelsError> {
+    if page == Some(0) {
+        return Err(PexelsError::InvalidParameter("page must be positive".into()));
+    }
+    if per_page.is_some_and(|n| !(1..=80).contains(&n)) {
+        return Err(PexelsError::InvalidParameter("per_page must be between 1 and 80".into()));
+    }
+    Ok(())
+}
+
+// JSON metadata only. Media downloads stream separately without this cap.
+pub(crate) async fn decode_json<T: DeserializeOwned>(
+    mut response: Response,
+) -> Result<T, PexelsError> {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let too_large = || PexelsError::ApiError("JSON response exceeds 16 MiB".into());
+    if let Some(length) = response.content_length() {
+        if length > LIMIT as u64 {
+            return Err(too_large());
         }
+        return Ok(serde_json::from_slice(&response.bytes().await?)?);
     }
 
-    /// Helper method to send authenticated requests to the Pexels API
-    ///
-    /// # Arguments
-    ///
-    /// * `url` - The fully constructed URL to send the request to
-    ///
-    /// # Returns
-    ///
-    /// A Result containing the HTTP response or an error
-    async fn send_request(&self, url: Url) -> Result<reqwest::Response, PexelsError> {
-        let response =
-            self.client.get(url).header(header::AUTHORIZATION, &self.api_key).send().await?;
-
-        Ok(response)
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > LIMIT - body.len() {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
     }
+    Ok(serde_json::from_slice(&body)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn invalid_query_or_page_never_reaches_transport() {
+        let client = PexelsClient::new("unused").with_base_url("invalid");
+        assert!(matches!(
+            client.search_photos("  ", &SearchParams::new()).await,
+            Err(PexelsError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            client.search_videos("", &VideoSearchParams::new()).await,
+            Err(PexelsError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            client.curated_photos(&PaginationParams::new().page(0)).await,
+            Err(PexelsError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            client.get_collections(&PaginationParams::new().per_page(81)).await,
+            Err(PexelsError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            client.popular_videos(&PaginationParams::new().per_page(0)).await,
+            Err(PexelsError::InvalidParameter(_))
+        ));
+        assert!(matches!(client.get_photo(42).await, Err(PexelsError::ParseError(_))));
+    }
+
+    #[test]
+    fn cloned_clients_keep_independent_base_paths_and_escape_collection_ids() {
+        let client = PexelsClient::new("unused");
+        let mirror = client.clone().with_base_url("https://example.com/prefix/v1/");
+        let request = mirror.get(&["collections", "a/b?sort=desc"]).unwrap().build().unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://example.com/prefix/v1/collections/a%2Fb%3Fsort=desc"
+        );
+        let request =
+            client.get(&["curated"]).unwrap().query(&PaginationParams::new()).build().unwrap();
+        assert_eq!(request.url().as_str(), "https://api.pexels.com/v1/curated");
+    }
+
+    async fn photo_response(headers: &str, body: &[u8]) -> PexelsError {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = PexelsClient::new("test")
+            .with_base_url(format!("http://{}/proxy/v1/", server.local_addr().unwrap()));
+        let reply = async {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut stream).lines();
+            assert_eq!(
+                lines.next_line().await.unwrap().unwrap(),
+                "GET /proxy/v1/photos/42 HTTP/1.1"
+            );
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            stream
+                .write_all(format!("HTTP/1.1 {headers}\r\nConnection: close\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            // The client may stop reading as soon as the limit is exceeded.
+            let _ = stream.write_all(body).await;
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(reply, client.get_photo(42)).1.unwrap_err()
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn errors_are_classified_before_decoding() {
+        assert!(matches!(photo_response("401 Unauthorized", b"").await, PexelsError::AuthError(_)));
+        assert!(
+            matches!(photo_response("404 Not Found", b"").await, PexelsError::NotFound(msg) if msg == "Photo with ID 42 not found")
+        );
+        assert!(matches!(
+            photo_response("429 Too Many Requests", b"").await,
+            PexelsError::RateLimitError
+        ));
+        assert!(
+            matches!(photo_response("503 Unavailable", b"").await, PexelsError::ApiError(msg) if msg.contains("503"))
+        );
+        assert!(matches!(photo_response("200 OK", b"{").await, PexelsError::JsonParseError(_)));
+        assert!(matches!(
+            photo_response("200 OK\r\nContent-Length: 100", b"{}").await,
+            PexelsError::RequestError(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn oversized_json_is_rejected_with_or_without_a_declared_length() {
+        let oversized = 16 * 1024 * 1024 + 1;
+        let headers = format!("200 OK\r\nContent-Length: {oversized}");
+        for error in [
+            photo_response(&headers, b"").await,
+            photo_response("200 OK", &vec![b' '; oversized]).await,
+        ] {
+            assert!(
+                matches!(error, PexelsError::ApiError(ref message) if message.contains("16 MiB")),
+                "{error:?}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn invalid_duration_range_is_rejected_before_sending() {

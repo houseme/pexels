@@ -139,6 +139,15 @@ Video file dimensions, frame rate and size are optional. The original `Pexels` b
 keeps its numeric fields, using zero for unavailable metadata. Its mixed results use
 `pexels_api::CollectionMedia`.
 
+Reuse one client across requests. Cloning it shares the connection pool and keeps the
+base URL local to each clone. `PexelsClient` rejects blank search terms, zero page numbers
+and page sizes outside 1–80 before sending a request.
+
+Both clients cap each JSON metadata response at 16 MiB, including responses without a
+declared length. Larger responses return `PexelsError::ApiError`. Reduce the page size if
+necessary. Invalid JSON returns `JsonParseError`, while transport failures return
+`RequestError`. This limit does not apply to media downloads.
+
 #### Methods
 
 - `new(api_key: String) -> Self`: Creates a new Pexels client.

@@ -1,3 +1,6 @@
+use std::fmt::Debug;
+use std::io::{self, BufWriter, Write};
+
 use crate::cli::{Command, Pagination};
 use pexels_api::{
     CollectionMediaParams, PaginationParams, PexelsClient, PexelsError, PopularVideoParams,
@@ -10,7 +13,26 @@ impl From<Pagination> for PaginationParams {
     }
 }
 
-pub async fn run(client: &PexelsClient, command: Command) -> Result<(), PexelsError> {
+fn print_items<T: Debug>(
+    output: impl Write,
+    items: impl IntoIterator<Item = T>,
+) -> Result<(), PexelsError> {
+    let mut writer = BufWriter::new(output);
+    let result = items
+        .into_iter()
+        .try_for_each(|item| writeln!(writer, "{item:?}"))
+        .and_then(|()| writer.flush());
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other.map_err(PexelsError::from),
+    }
+}
+
+pub async fn run(
+    client: &PexelsClient,
+    command: Command,
+    output: impl Write,
+) -> Result<(), PexelsError> {
     match command {
         Command::SearchPhotos { search, color } => {
             let params = SearchParams {
@@ -21,16 +43,12 @@ pub async fn run(client: &PexelsClient, command: Command) -> Result<(), PexelsEr
                 locale: search.locale.map(|locale| locale.as_str().to_owned()),
                 color,
             };
-            for photo in client.search_photos(&search.query, &params).await?.photos {
-                println!("{photo:?}");
-            }
+            print_items(output, client.search_photos(&search.query, &params).await?.photos)
         }
         Command::CuratedPhotos(pagination) => {
-            for photo in client.curated_photos(&pagination.into()).await?.photos {
-                println!("{photo:?}");
-            }
+            print_items(output, client.curated_photos(&pagination.into()).await?.photos)
         }
-        Command::GetPhoto { id } => println!("{:?}", client.get_photo(id).await?),
+        Command::GetPhoto { id } => print_items(output, [client.get_photo(id).await?]),
         Command::SearchVideos(search) => {
             let params = VideoSearchParams {
                 page: Some(search.pagination.page),
@@ -39,9 +57,7 @@ pub async fn run(client: &PexelsClient, command: Command) -> Result<(), PexelsEr
                 size: search.size.map(|s| s.to_string()),
                 locale: search.locale.map(|locale| locale.as_str().to_owned()),
             };
-            for video in client.search_videos(&search.query, &params).await?.videos {
-                println!("{video:?}");
-            }
+            print_items(output, client.search_videos(&search.query, &params).await?.videos)
         }
         Command::PopularVideos {
             pagination,
@@ -58,22 +74,16 @@ pub async fn run(client: &PexelsClient, command: Command) -> Result<(), PexelsEr
                 min_duration,
                 max_duration,
             };
-            for video in client.popular_videos_with_params(&params).await?.videos {
-                println!("{video:?}");
-            }
+            print_items(output, client.popular_videos_with_params(&params).await?.videos)
         }
-        Command::GetVideo { id } => println!("{:?}", client.get_video(id).await?),
+        Command::GetVideo { id } => print_items(output, [client.get_video(id).await?]),
         Command::SearchCollections(pagination) => {
-            for collection in client.get_collections(&pagination.into()).await?.collections {
-                println!("{collection:?}");
-            }
+            print_items(output, client.get_collections(&pagination.into()).await?.collections)
         }
-        Command::FeaturedCollections(pagination) => {
-            for collection in client.get_featured_collections(&pagination.into()).await?.collections
-            {
-                println!("{collection:?}");
-            }
-        }
+        Command::FeaturedCollections(pagination) => print_items(
+            output,
+            client.get_featured_collections(&pagination.into()).await?.collections,
+        ),
         Command::SearchMedia { id, pagination, media_type, sort } => {
             let params = CollectionMediaParams {
                 page: Some(pagination.page),
@@ -81,12 +91,9 @@ pub async fn run(client: &PexelsClient, command: Command) -> Result<(), PexelsEr
                 media_type,
                 sort: Some(sort),
             };
-            for media in client.get_collection_media_with_params(&id, &params).await?.media {
-                println!("{media:?}");
-            }
+            print_items(output, client.get_collection_media_with_params(&id, &params).await?.media)
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -97,6 +104,28 @@ mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn output_preserves_lines_and_only_ignores_broken_pipes() {
+        let mut out = Vec::new();
+        print_items(&mut out, [1, 2, 3]).unwrap();
+        assert_eq!(out, b"1\n2\n3\n");
+
+        struct FailingWriter(io::ErrorKind);
+        impl Write for FailingWriter {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(self.0.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        print_items(FailingWriter(io::ErrorKind::BrokenPipe), [1]).unwrap();
+        assert!(matches!(
+            print_items(FailingWriter(io::ErrorKind::PermissionDenied), [1]),
+            Err(PexelsError::IoError(error)) if error.kind() == io::ErrorKind::PermissionDenied
+        ));
+    }
 
     #[tokio::test]
     async fn cli_sends_documented_requests() {
@@ -148,7 +177,13 @@ mod tests {
                 stream.write_all(reply.as_bytes()).await.unwrap();
             };
             tokio::time::timeout(Duration::from_secs(5), async {
-                tokio::join!(serve, run(&client, cli.command)).1.unwrap();
+                let mut output = Vec::new();
+                tokio::join!(serve, run(&client, cli.command, &mut output)).1.unwrap();
+                match response {
+                    PHOTO => assert!(output.starts_with(b"Photo { id: 7,")),
+                    VIDEO => assert!(output.starts_with(b"Video { id: 8,")),
+                    _ => assert!(output.is_empty()),
+                }
             }).await.unwrap();
         }
     }

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use futures::{stream, StreamExt};
+use futures_util::{stream, StreamExt};
 use reqwest::{header, Client, Response, StatusCode};
 use tempfile::NamedTempFile;
 use tokio::fs;

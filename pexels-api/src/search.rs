@@ -1,6 +1,7 @@
 use crate::{MediaSort, MediaType, Orientation, Size};
+use serde::Serialize;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct SearchParams {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
@@ -77,7 +78,7 @@ impl SearchParams {
 }
 
 // Pagination parameters for API requests
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct PaginationParams {
     /// Page number to retrieve
     pub page: Option<u32>,
@@ -103,24 +104,10 @@ impl PaginationParams {
         self.per_page = Some(per_page);
         self
     }
-
-    pub(crate) fn to_query_params(&self) -> Vec<(String, String)> {
-        let mut params = Vec::new();
-
-        if let Some(page) = self.page {
-            params.push(("page".to_string(), page.to_string()));
-        }
-
-        if let Some(per_page) = self.per_page {
-            params.push(("per_page".to_string(), per_page.to_string()));
-        }
-
-        params
-    }
 }
 
 /// Video search parameters
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct VideoSearchParams {
     /// Page number to retrieve
     pub page: Option<u32>,
@@ -173,36 +160,10 @@ impl VideoSearchParams {
         self.locale = Some(locale.into());
         self
     }
-
-    pub(crate) fn to_query_params(&self) -> Vec<(String, String)> {
-        let mut params = Vec::new();
-
-        if let Some(page) = self.page {
-            params.push(("page".to_string(), page.to_string()));
-        }
-
-        if let Some(per_page) = self.per_page {
-            params.push(("per_page".to_string(), per_page.to_string()));
-        }
-
-        if let Some(orientation) = &self.orientation {
-            params.push(("orientation".to_string(), orientation.clone()));
-        }
-
-        if let Some(size) = &self.size {
-            params.push(("size".to_string(), size.clone()));
-        }
-
-        if let Some(locale) = &self.locale {
-            params.push(("locale".to_string(), locale.clone()));
-        }
-
-        params
-    }
 }
 
 /// Popular video parameters.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct PopularVideoParams {
     /// Page number to retrieve
     pub page: Option<u32>,
@@ -269,40 +230,10 @@ impl PopularVideoParams {
         self.max_duration = Some(max_duration);
         self
     }
-
-    pub(crate) fn to_query_params(&self) -> Vec<(String, String)> {
-        let mut params = Vec::new();
-
-        if let Some(page) = self.page {
-            params.push(("page".to_string(), page.to_string()));
-        }
-
-        if let Some(per_page) = self.per_page {
-            params.push(("per_page".to_string(), per_page.to_string()));
-        }
-
-        if let Some(min_width) = self.min_width {
-            params.push(("min_width".to_string(), min_width.to_string()));
-        }
-
-        if let Some(min_height) = self.min_height {
-            params.push(("min_height".to_string(), min_height.to_string()));
-        }
-
-        if let Some(min_duration) = self.min_duration {
-            params.push(("min_duration".to_string(), min_duration.to_string()));
-        }
-
-        if let Some(max_duration) = self.max_duration {
-            params.push(("max_duration".to_string(), max_duration.to_string()));
-        }
-
-        params
-    }
 }
 
 /// Collection media parameters.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct CollectionMediaParams {
     /// Page number to retrieve
     pub page: Option<u32>,
@@ -311,10 +242,15 @@ pub struct CollectionMediaParams {
     pub per_page: Option<u32>,
 
     /// Media type filter
+    #[serde(rename = "type", skip_serializing_if = "omit_media_type")]
     pub media_type: Option<MediaType>,
 
     /// Sort order
     pub sort: Option<MediaSort>,
+}
+
+fn omit_media_type(value: &Option<MediaType>) -> bool {
+    matches!(value, None | Some(MediaType::Empty))
 }
 
 impl CollectionMediaParams {
@@ -351,35 +287,33 @@ impl CollectionMediaParams {
         self.sort = Some(sort);
         self
     }
-
-    pub(crate) fn to_query_params(&self) -> Vec<(String, String)> {
-        let mut params = Vec::new();
-
-        if let Some(page) = self.page {
-            params.push(("page".to_string(), page.to_string()));
-        }
-
-        if let Some(per_page) = self.per_page {
-            params.push(("per_page".to_string(), per_page.to_string()));
-        }
-
-        if let Some(media_type) = &self.media_type {
-            if !matches!(media_type, MediaType::Empty) {
-                params.push(("type".to_string(), media_type.as_str().to_string()));
-            }
-        }
-
-        if let Some(sort) = &self.sort {
-            params.push(("sort".to_string(), sort.as_str().to_string()));
-        }
-
-        params
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn encoded_pairs(params: &impl Serialize) -> Vec<(String, String)> {
+        let request =
+            reqwest::Client::new().get("https://example.com/").query(params).build().unwrap();
+        request.url().query_pairs().into_owned().collect()
+    }
+
+    #[test]
+    fn serialization_preserves_filters_and_omits_empty_media_types() {
+        let params = SearchParams::new()
+            .page(2)
+            .per_page(80)
+            .orientation(Orientation::Portrait)
+            .size(Size::Large)
+            .color("#abcdef")
+            .locale("zh-CN");
+        assert_eq!(encoded_pairs(&params), params.to_query_params());
+        assert!(
+            encoded_pairs(&CollectionMediaParams::new().media_type(MediaType::Empty)).is_empty()
+        );
+        assert!(encoded_pairs(&PaginationParams::new()).is_empty());
+    }
 
     #[test]
     fn popular_video_params_include_documented_filters() {
@@ -389,11 +323,10 @@ mod tests {
             .min_width(1280)
             .min_height(720)
             .min_duration(5)
-            .max_duration(60)
-            .to_query_params();
+            .max_duration(60);
 
         assert_eq!(
-            params,
+            encoded_pairs(&params),
             vec![
                 ("page".to_string(), "2".to_string()),
                 ("per_page".to_string(), "20".to_string()),
@@ -411,11 +344,10 @@ mod tests {
             .page(1)
             .per_page(10)
             .media_type(MediaType::Photo)
-            .sort(MediaSort::Desc)
-            .to_query_params();
+            .sort(MediaSort::Desc);
 
         assert_eq!(
-            params,
+            encoded_pairs(&params),
             vec![
                 ("page".to_string(), "1".to_string()),
                 ("per_page".to_string(), "10".to_string()),

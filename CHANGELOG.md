@@ -19,6 +19,11 @@
 
 ### Changed
 
+- Reuse parsed base URLs and encode filters directly in requests. Cloned clients share the HTTP pool.
+- Validate search terms and pagination in `PexelsClient`. Both clients limit JSON responses to 16 MiB.
+  Malformed JSON now returns `JsonParseError` from `PexelsClient` as well.
+- Start a single-threaded CLI runtime after argument parsing. Buffer output and exit cleanly when a pipe closes.
+
 - Decode builder responses directly into their Rust types with a 30-second request timeout.
 - Bound concurrent transfers across batches, deduplicate IDs and publish completed files by rename.
 - Resume interrupted transfers only within a call using a strong ETag and a verified byte range.
