@@ -2,34 +2,26 @@
 
 ## [Unreleased]
 
-### Added
+## [0.2.0] - 2026-12-30
 
-- Exported `ImageQuality` and `VideoQuality` for `DownloadManager`.
-- Added a reproducible photo-page decode benchmark (`cargo bench -p pexels-api --bench decode`).
+### Highlights
 
-- Exposed typed client responses and optional video file metadata, photo likes and video page URLs.
-- Added CLI commands for curated photos, popular videos and featured collections, plus search filters and collection IDs.
+- Use all nine Pexels endpoints from the CLI, including curated photos, popular videos and featured collections.
+- Filter searches by orientation, size, color or locale. Filter popular videos by resolution and duration, and collection media by type and sort order.
+- Match typed photo and video responses, including mixed collections and optional HLS metadata.
+- Share the HTTP pool across client clones, encode filters directly, and decode builder responses without an intermediate JSON tree.
+- Bound concurrent downloads, deduplicate batch IDs and replace destinations only after successful transfers.
 
-- Added documented `PexelsClient` support for featured collections, popular video filters, and collection media `type`/`sort` filters.
+### Compatibility
 
-### Fixed
+- Use `-p` for items per page and `-P` for the page number. Existing long options and `search-media --query` still work.
+- `PexelsClient` rejects blank queries and invalid pagination. Both clients limit JSON metadata to 16 MiB. Malformed JSON returns `JsonParseError`.
+- Builder requests time out after 30 seconds. A download can resume once within a call using a strong ETag and a verified byte range. Existing files are never assumed to be partial.
+- Fixed Russian locale encoding, orientation errors, incomplete video metadata and handling of closed output pipes.
 
-- Fixed conflicting pagination flags, Russian locale encoding and orientation errors.
-- Handled HLS and missing video metadata in builder responses and reported HTTP errors before decoding.
+### Distribution
 
-### Changed
-
-- Reuse parsed base URLs and encode filters directly in requests. Cloned clients share the HTTP pool.
-- Validate search terms and pagination in `PexelsClient`. Both clients limit JSON responses to 16 MiB.
-  Malformed JSON now returns `JsonParseError` from `PexelsClient` as well.
-- Start a single-threaded CLI runtime after argument parsing. Buffer output and exit cleanly when a pipe closes.
-
-- Decode builder responses directly into their Rust types with a 30-second request timeout.
-- Bound concurrent transfers across batches, deduplicate IDs and publish completed files by rename.
-- Resume interrupted transfers only within a call using a strong ETag and a verified byte range.
-  Pre-existing files are no longer treated as partial downloads.
-
-- Split CI tests into default offline-safe tests and optional live Pexels API tests that run only when `PEXELS_API_KEY` is configured.
+- Publish both crates with crates.io Trusted Publishing and create GitHub release notes only after both packages are available.
 
 ## [0.1.0] - 2026-07-16
 

@@ -10,7 +10,7 @@ resolver = "2"
 opt-level = 3
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 authors = ["https://github.com/houseme"]
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -26,7 +26,7 @@ categories = ["web-programming", "development-tools", "asynchronous", "network-p
 clap = { version = "4.6.10", features = ["derive"] }
 dotenvy = "0.15.7"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
-pexels-api = { path = "./pexels-api", version = "0.1.0" }
+pexels-api = { path = "./pexels-api", version = "0.2.0" }
 reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "http2", "system-proxy", "query"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

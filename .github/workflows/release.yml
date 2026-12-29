@@ -1,0 +1,148 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch: # Verify packages only. Publishing requires a new tag.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.event_name == 'push' && github.event.created && !github.event.deleted
+    uses: ./.github/workflows/build.yml
+
+  verify:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      api: ${{ steps.packages.outputs.api }}
+      cli: ${{ steps.packages.outputs.cli }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check source and package versions
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er 'select(([.packages[].name] | sort) == ["pexels-api","pexels-cli"])
+              | [.packages[].version] | unique | select(length == 1) | .[0]')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fq "## [$version] - " CHANGELOG.md
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF" == "refs/tags/v$version" ]]
+            [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+            git merge-base --is-ancestor HEAD origin/main
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Package and compile both crates in dependency order
+        id: packages
+        run: |
+          set -euo pipefail
+          cargo package --workspace --locked --registry crates-io
+          for name in api cli; do
+            file="target/package/pexels-$name-$VERSION.crate"
+            echo "$name=$(sha256sum "$file" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          done
+
+  publish:
+    needs: [checks, verify]
+    if: github.repository == 'houseme/pexels' && github.event_name == 'push' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify tag and reject conflicting publications
+        id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ needs.verify.outputs.api }}
+          CLI: ${{ needs.verify.outputs.cli }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)" == "$GITHUB_SHA" ]]
+          version=${GITHUB_REF_NAME#v}
+          for name in api cli; do
+            expected=$API
+            if [[ "$name" == cli ]]; then expected=$CLI; fi
+            [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+            entry=$(curl -fsS --retry 3 --max-time 15 "https://index.crates.io/pe/xe/pexels-$name" |
+              jq -sc --arg v "$version" 'map(select(.vers == $v)) | first')
+            if [[ "$entry" == null ]]; then
+              echo "$name=true" >> "$GITHUB_OUTPUT"
+            else
+              jq -e --arg sum "$expected" '.cksum == $sum and .yanked == false' <<< "$entry"
+            fi
+          done
+      - name: Authenticate with crates.io
+        if: steps.pending.outputs.api || steps.pending.outputs.cli
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish verified crates
+        if: steps.auth.outcome == 'success'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          API: ${{ steps.pending.outputs.api }}
+          CLI: ${{ steps.pending.outputs.cli }}
+        run: |
+          set -euo pipefail
+          packages=()
+          if [[ "$API" == true ]]; then packages+=(-p pexels-api); fi
+          if [[ "$CLI" == true ]]; then packages+=(-p pexels-cli); fi
+          cargo publish --locked --registry crates-io --no-verify "${packages[@]}"
+
+  github-release:
+    needs: [verify, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Verify published checksums and create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ needs.verify.outputs.api }}
+          CLI: ${{ needs.verify.outputs.cli }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          for name in api cli; do
+            expected=$API
+            if [[ "$name" == cli ]]; then expected=$CLI; fi
+            for attempt in {1..24}; do
+              if curl -fsS --max-time 10 "https://index.crates.io/pe/xe/pexels-$name" |
+                jq -es --arg v "$version" --arg sum "$expected" 'any(.[]; .vers == $v and .cksum == $sum and .yanked == false)' >/dev/null; then
+                break
+              fi
+              if [[ "$attempt" == 24 ]]; then echo "::error::Cannot verify pexels-$name $version"; exit 1; fi
+              sleep 5
+            done
+          done
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)" == "$GITHUB_SHA" ]]
+          gh api "repos/$GITHUB_REPOSITORY/contents/CHANGELOG.md?ref=$GITHUB_SHA" --jq .content |
+            base64 --decode | awk -v v="[$version]" '/^## / { show=($2==v); next } show' > notes.md
+          grep -q '[^[:space:]]' notes.md
+          echo "[pexels-api](https://crates.io/crates/pexels-api/$version) · [pexels-cli](https://crates.io/crates/pexels-cli/$version) · [API docs](https://docs.rs/pexels-api/$version/)" >> notes.md
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body,isDraft > existing.json; then
+            jq -e --rawfile notes notes.md '
+              def normalized: gsub("\\r"; "") | gsub("^\\s+|\\s+$"; "");
+              .isDraft == false and (.body | normalized) == ($notes | normalized)' existing.json
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Pexels $GITHUB_REF_NAME" --notes-file notes.md

@@ -11,7 +11,7 @@ For mixed collections, match [`models::MediaItem`] or [`CollectionMedia`] respec
 Add this line to your `Cargo.toml` file, below `[dependencies]`:
 
 ```toml
-pexels-api = "0.1"
+pexels-api = "0.2"
 ```
 
 and this to your crate root file, e.g., `main.rs`:
