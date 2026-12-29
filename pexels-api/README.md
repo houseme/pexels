@@ -11,9 +11,10 @@ collections, as well as retrieve individual media items by their ID.
 
 ## Features
 
-- Search for photos and videos
+- Search photos and videos by orientation, size and locale, and filter photos by color
+- Browse curated photos and filter popular videos by dimensions and duration
 - Retrieve individual photos and videos by ID
-- Search for collections
+- List your collections and filter collection media by type and sort order
 - Retrieve featured collections
 - Supports asynchronous operations
 
@@ -25,12 +26,7 @@ Add the following to your `Cargo.toml`:
 [dependencies]
 dotenvy = "0.15.7"
 pexels-api = { version = "0.1.0" }
-reqwest = { version = "0.12.11", features = ["json"] }
-serde = { version = "1.0.217", features = ["derive"] }
-serde_json = "1.0.135"
-thiserror = "2.0.9 "
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-url = "2.5.4"
 ```
 
 ## Usage
@@ -55,16 +51,16 @@ use std::env;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// Load the environment variables from the .env file
+    // Load the environment variables from the .env file
     dotenv().ok();
 
-    /// Get the Pexels API key from the environment
+    // Get the Pexels API key from the environment
     let api_key = env::var("PEXELS_API_KEY")?;
 
-    /// Create a new Pexels client
+    // Create a new Pexels client
     let client = PexelsClient::new(api_key);
 
-    /// Search for photos
+    // Search for photos
     let photos = client
         .search_photos("nature", &SearchParams::new().per_page(10).page(1))
         .await?;
@@ -72,11 +68,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{:?}", photo);
     }
 
-    /// Get a photo by ID
+    let curated = client.curated_photos(&PaginationParams::new().per_page(5)).await?;
+    println!("Curated photos on this page: {}", curated.photos.len());
+
+    // Get a photo by ID
     let photo = client.get_photo(10967).await?;
     println!("{:?}", photo);
 
-    /// Search for videos
+    // Search for videos
     let videos = client
         .search_videos("nature", &VideoSearchParams::new().per_page(10).page(1))
         .await?;
@@ -84,7 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{:?}", video);
     }
 
-    /// Fetch popular videos with documented filters
+    // Fetch popular videos with documented filters
     let popular_videos = client
         .popular_videos_with_params(
             &PopularVideoParams::new().per_page(10).page(1).min_width(1280).min_duration(5),
@@ -92,25 +91,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!("{:?}", popular_videos);
 
-    /// Get a video by ID
-    /// Note: The video ID is just an example. You should replace it with a valid video ID.
-    /// You can get a video ID by searching for videos or collections.
-    /// # Example video ID: 25460961   
+    // Get a video by ID
+    // Note: The video ID is just an example. You should replace it with a valid video ID.
+    // You can get a video ID by searching for videos or collections.
+    // # Example video ID: 25460961
     let video = client.get_video(25460961).await?;
     println!("{:?}", video);
 
-    /// List featured collections
+    let mine = client.get_collections(&PaginationParams::new().per_page(5)).await?;
+    println!("My collection count: {}", mine.total_results);
+
+    // List featured collections
     let collections = client
         .get_featured_collections(&PaginationParams::new().per_page(10).page(1))
         .await?;
-    for collection in collections.collections {
+    for collection in &collections.collections {
         println!("{:?}", collection);
     }
 
-    /// Fetch collection media with type and sort filters
+    // Fetch collection media with type and sort filters
+    let Some(collection) = collections.collections.first() else { return Ok(()) };
     let media_response = client
         .get_collection_media_with_params(
-            "tszhfva",
+            &collection.id,
             &CollectionMediaParams::new()
                 .per_page(10)
                 .page(1)
@@ -128,18 +131,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## API Documentation
 
-### Pexels
+### PexelsClient
 
-The main client for interacting with the Pexels API.
+The CLI and examples use `PexelsClient`. Import its response types from `pexels_api::models`.
+Match `models::MediaItem::Photo` and `models::MediaItem::Video` when reading a mixed collection.
+Video file dimensions, frame rate and size are optional. The original `Pexels` builder API
+keeps its numeric fields, using zero for unavailable metadata. Its mixed results use
+`pexels_api::CollectionMedia`.
 
 #### Methods
 
 - `new(api_key: String) -> Self`: Creates a new Pexels client.
 - `search_photos(query: &str, params: &SearchParams) -> Result<PhotosPage, PexelsError>`: Searches for photos.
-- `get_photo(id: u32) -> Result<Photo, PexelsError>`: Retrieves a photo by its ID.
+- `curated_photos(params: &PaginationParams) -> Result<PhotosPage, PexelsError>` lists curated photos.
+- `get_photo(id: u64) -> Result<Photo, PexelsError>`: Retrieves a photo by its ID.
 - `search_videos(query: &str, params: &VideoSearchParams) -> Result<VideosPage, PexelsError>`: Searches for videos.
 - `popular_videos_with_params(params: &PopularVideoParams) -> Result<VideosPage, PexelsError>`: Retrieves popular videos with optional size and duration filters.
-- `get_video(id: u32) -> Result<Video, PexelsError>`: Retrieves a video by its ID.
+- `get_video(id: u64) -> Result<Video, PexelsError>`: Retrieves a video by its ID.
 - `get_collections(params: &PaginationParams) -> Result<CollectionsPage, PexelsError>`: Retrieves collections.
 - `get_featured_collections(params: &PaginationParams) -> Result<CollectionsPage, PexelsError>`: Retrieves featured collections.
 - `get_collection_media_with_params(id: &str, params: &CollectionMediaParams) -> Result<MediaPage, PexelsError>`: Retrieves collection media with optional `type` and `sort` filters.

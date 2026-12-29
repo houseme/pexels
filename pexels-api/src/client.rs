@@ -86,7 +86,7 @@ impl PexelsClient {
     ///
     /// Self for method chaining
     pub fn with_base_url<S: Into<String>>(mut self, base_url: S) -> Self {
-        self.base_url = base_url.into();
+        self.base_url = base_url.into().trim_end_matches('/').to_owned();
         self
     }
 
@@ -276,6 +276,10 @@ impl PexelsClient {
         &self,
         params: &PopularVideoParams,
     ) -> Result<VideosPage, PexelsError> {
+        if matches!((params.min_duration, params.max_duration), (Some(min), Some(max)) if min > max)
+        {
+            return Err(PexelsError::InvalidParameter("min_duration exceeds max_duration".into()));
+        }
         let mut url = Url::parse(&format!("{}/videos/popular", self.base_url))?;
 
         self.append_query_params(&mut url, params.to_query_params());
@@ -421,7 +425,7 @@ impl PexelsClient {
         id: &str,
         params: &CollectionMediaParams,
     ) -> Result<MediaPage, PexelsError> {
-        let mut url = Url::parse(&format!("{}/collections/{}", self.base_url, id))?;
+        let mut url = crate::collections::media::collection_url(&self.base_url, id)?;
 
         self.append_query_params(&mut url, params.to_query_params());
 
@@ -463,5 +467,45 @@ impl PexelsClient {
             self.client.get(url).header(header::AUTHORIZATION, &self.api_key).send().await?;
 
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn invalid_duration_range_is_rejected_before_sending() {
+        let params = PopularVideoParams::new().min_duration(11).max_duration(10);
+        let result = PexelsClient::new("unused")
+            .with_base_url("invalid")
+            .popular_videos_with_params(&params)
+            .await;
+        assert!(matches!(result, Err(PexelsError::InvalidParameter(_))));
+        let request = crate::PopularBuilder::new().min_duration(11).max_duration(10).build();
+        assert!(matches!(request.create_uri(), Err(PexelsError::InvalidParameter(_))));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PEXELS_API_KEY and live Pexels API access"]
+    async fn live_popular_video_and_featured_collection() -> Result<(), PexelsError> {
+        dotenvy::dotenv().ok();
+        let client = PexelsClient::new(std::env::var("PEXELS_API_KEY")?);
+        let videos = client
+            .popular_videos_with_params(&PopularVideoParams::new().per_page(1).min_duration(1))
+            .await?;
+        assert_eq!(videos.videos.len(), 1);
+        let video = client.get_video(videos.videos[0].id).await?;
+        assert_eq!(video.id, videos.videos[0].id);
+        assert!(!video.video_files.is_empty());
+
+        let params = PaginationParams::new().per_page(1);
+        let featured = client.get_featured_collections(&params).await?;
+        assert_eq!(featured.collections.len(), 1);
+        let id = &featured.collections[0].id;
+        let media = client.get_collection_media(id, &params).await?;
+        assert_eq!(&media.id, id);
+        assert!(media.media.len() <= 1);
+        Ok(())
     }
 }

@@ -4,7 +4,18 @@ use crate::{
 };
 use url::Url;
 
-/// Represents a request to fetch a specific media item by its ID from the Pexels API.
+pub(crate) fn collection_url(base: &str, id: &str) -> Result<Url, PexelsError> {
+    if id.trim().is_empty() || matches!(id, "." | "..") {
+        return Err(PexelsError::InvalidParameter("Expected a collection ID".into()));
+    }
+    let mut url = Url::parse(&format!("{base}/{PEXELS_COLLECTIONS_PATH}"))?;
+    url.path_segments_mut()
+        .map_err(|_| PexelsError::InvalidParameter("Expected a base URL".into()))?
+        .push(id);
+    Ok(url)
+}
+
+/// Represents a request to fetch media from a collection.
 /// This endpoint returns all media items (photos and videos) within a single collection.
 /// Use the `type` parameter to filter results to only photos or only videos.
 pub struct Media {
@@ -23,10 +34,7 @@ impl Media {
 
     /// Constructs the URI for the media request based on the builder's parameters.
     pub fn create_uri(&self) -> crate::BuilderResult {
-        let uri =
-            format!("{}/{}/{}/{}", PEXELS_API, PEXELS_VERSION, PEXELS_COLLECTIONS_PATH, self.id);
-
-        let mut url = Url::parse(uri.as_str())?;
+        let mut url = collection_url(&format!("{PEXELS_API}/{PEXELS_VERSION}"), &self.id)?;
 
         if let Some(r#type) = &self.r#type {
             match r#type {
@@ -122,6 +130,16 @@ impl MediaBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_id_is_one_path_segment() {
+        assert!(MediaBuilder::new().build().create_uri().is_err());
+        let media = MediaBuilder::new().id("a/b?sort=desc".into()).build();
+        assert_eq!(
+            media.create_uri().unwrap(),
+            "https://api.pexels.com/v1/collections/a%2Fb%3Fsort=desc"
+        );
+    }
 
     #[test]
     fn test_id() {

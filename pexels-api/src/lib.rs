@@ -3,14 +3,15 @@ The `pexels_api` crate provides an API wrapper for Pexels. It is based on the [P
 
 To get the API key, you have to request access from [Request API Access – Pexels](https://www.pexels.com/api/new/).
 
-This library depends on the [serde-json](https://github.com/serde-rs/json) crate to handle the result. Thus, you have to read the documentation [serde_json - Rust](https://docs.serde.rs/serde_json/index.html), especially [serde_json::Value - Rust](https://docs.serde.rs/serde_json/enum.Value.html).
+Use [`PexelsClient`] with the response types in [`models`], or use [`Pexels`] with request builders.
+For mixed collections, match [`models::MediaItem`] or [`CollectionMedia`] respectively.
 
 # Setup
 
 Add this line to your `Cargo.toml` file, below `[dependencies]`:
 
 ```toml
-pexels_api = "*"
+pexels-api = "0.1"
 ```
 
 and this to your crate root file, e.g., `main.rs`:
@@ -66,7 +67,8 @@ mod client;
 mod collections;
 mod domain;
 mod download;
-mod models;
+/// Response types returned by [`PexelsClient`].
+pub mod models;
 mod photos;
 mod search;
 mod videos;
@@ -90,6 +92,7 @@ pub use domain::models::Video;
 pub use domain::models::VideoFile;
 pub use domain::models::VideoPicture;
 pub use domain::models::VideoResponse;
+pub use domain::models::{MediaPhoto, MediaType as CollectionMedia, MediaVideo};
 /// photos module
 pub use photos::curated::Curated;
 pub use photos::curated::CuratedBuilder;
@@ -115,9 +118,9 @@ pub use search::{
 pub use download::DownloadManager;
 pub use download::ProgressCallback;
 
-/// import crate
-use reqwest::Client;
 use reqwest::Error as ReqwestError;
+/// import crate
+use reqwest::{Client, StatusCode};
 use serde_json::Error as JSONError;
 use serde_json::Value;
 use std::env::VarError;
@@ -178,7 +181,7 @@ impl FromStr for Orientation {
             "landscape" => Ok(Orientation::Landscape),
             "portrait" => Ok(Orientation::Portrait),
             "square" => Ok(Orientation::Square),
-            _ => Err(PexelsError::ParseMediaSortError),
+            _ => Err(PexelsError::ParseOrientationError),
         }
     }
 }
@@ -290,7 +293,7 @@ impl FromStr for MediaType {
 /// assert_eq!(locale, Locale::en_US);
 /// ```
 #[allow(non_camel_case_types)]
-#[derive(PartialEq, Debug)]
+#[derive(PartialEq, Debug, Clone)]
 pub enum Locale {
     en_US,
     pt_BR,
@@ -323,7 +326,7 @@ pub enum Locale {
 }
 
 impl Locale {
-    fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Locale::en_US => "en-US",
             Locale::pt_BR => "pt-BR",
@@ -352,7 +355,7 @@ impl Locale {
             Locale::nb_NO => "nb-NO",
             Locale::sk_SK => "sk-SK",
             Locale::tr_TR => "tr-TR",
-            Locale::ru_RU => "-ES",
+            Locale::ru_RU => "ru-RU",
         }
     }
 }
@@ -602,15 +605,14 @@ impl Pexels {
     /// # Errors
     /// Returns a `PexelsError` if the request fails or the response cannot be parsed as JSON.
     async fn make_request(&self, url: &str) -> Result<Value, PexelsError> {
-        let json_response = self
-            .client
-            .get(url)
-            .header("Authorization", &self.api_key)
-            .send()
-            .await?
-            .json::<Value>()
-            .await?;
-        Ok(json_response)
+        let response = self.client.get(url).header("Authorization", &self.api_key).send().await?;
+        match response.status() {
+            StatusCode::OK => Ok(response.json().await?),
+            StatusCode::UNAUTHORIZED => Err(PexelsError::AuthError("Invalid API key".into())),
+            StatusCode::TOO_MANY_REQUESTS => Err(PexelsError::RateLimitError),
+            StatusCode::NOT_FOUND => Err(PexelsError::NotFound("Resource not found".into())),
+            status => Err(PexelsError::ApiError(format!("Request failed with status {status}"))),
+        }
     }
 
     /// Retrieves a list of photos from the Pexels API based on the search criteria.
@@ -940,5 +942,42 @@ mod tests {
         let url = "https://api.pexels.com/v1/curated";
         let response = client.make_request(url).await;
         assert!(response.is_ok());
+    }
+
+    #[tokio::test]
+    async fn builder_reports_http_errors_before_decoding_json() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/curated", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for status in [401, 404, 429, 503] {
+                let (mut stream, _) = listener.accept().unwrap();
+                for line in BufReader::new(&mut stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let client = Pexels::new("test-key".into());
+        assert!(matches!(client.make_request(&url).await, Err(PexelsError::AuthError(_))));
+        assert!(matches!(client.make_request(&url).await, Err(PexelsError::NotFound(_))));
+        assert!(matches!(client.make_request(&url).await, Err(PexelsError::RateLimitError)));
+        assert!(matches!(client.make_request(&url).await, Err(PexelsError::ApiError(_))));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn russian_locale_round_trips_and_orientation_errors_are_specific() {
+        let locale: Locale = "ru-RU".parse().unwrap();
+        assert_eq!(locale.as_str(), "ru-RU");
+        assert!(matches!("wide".parse::<Orientation>(), Err(PexelsError::ParseOrientationError)));
     }
 }

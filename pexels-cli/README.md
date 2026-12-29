@@ -29,35 +29,25 @@ PEXELS_API_KEY=your_api_key_here
 
 ### Commands
 
-- **Search Photos**:
-    ```sh
-    cargo run -- search-photos --query "nature" --per-page 10 --page 1
-    ```
+Use `--page` (`-P`, starts at 1) and `--per-page` (`-p`, 1–80, defaults to 15) on list commands.
 
-- **Search Videos**:
-    ```sh
-    cargo run -- search-videos --query "nature" --per-page 10 --page 1
-    ```
+```sh
+cargo run -- search-photos --query "ocean" --orientation landscape --size large --color '#0088ff' --locale en-US
+cargo run -- curated-photos --per-page 10 --page 1
+cargo run -- get-photo --id 10967
 
-- **Get Photo by ID**:
-    ```sh
-    cargo run -- get-photo --id 12345
-    ```
+cargo run -- search-videos --query "海洋" --locale zh-CN --orientation portrait --size medium
+cargo run -- popular-videos --min-width 1280 --min-height 720 --min-duration 5 --max-duration 60
+cargo run -- get-video --id 2499611
 
-- **Get Video by ID**:
-    ```sh
-    cargo run -- get-video --id 12345
-    ```
+cargo run -- search-collections
+cargo run -- featured-collections
+cargo run -- search-media --id 9mp14cx --type photos --sort desc
+```
 
-- **Search Collections**:
-    ```sh
-    cargo run -- search-collections --per-page 10 --page 1
-    ```
-
-- **Search Media**:
-    ```sh
-    cargo run -- search-media --query "nature" --per-page 10 --page 1 --type "photo" --sort "latest"
-    ```
+Use a collection ID from `featured-collections` or `search-collections` (alias `my-collections`).
+`search-media` (alias `collection-media`) accepts the old `--query` or `-q` spelling for the ID.
+Omit `--type` for mixed results or select `photos` or `videos`. Sort order is `asc` (default) or `desc`.
 
 ## Documentation
 

@@ -13,6 +13,7 @@ pub struct Photo {
     pub photographer_id: Option<u64>,
     pub avg_color: Option<String>,
     pub src: PhotoSources,
+    pub liked: Option<bool>,
     pub alt: Option<String>,
 }
 
@@ -37,6 +38,10 @@ pub struct Video {
     pub url: String,
     pub image: String,
     pub duration: u32,
+    pub avg_color: Option<String>,
+    pub full_res: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub user: User,
     pub video_files: Vec<VideoFile>,
     pub video_pictures: Vec<VideoPicture>,
@@ -49,10 +54,12 @@ pub struct VideoFile {
     pub file_type: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub fps: Option<f64>,
+    pub size: Option<u64>,
     pub link: String,
 }
 
-/// Video picture
+/// Paginated photo results.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhotosPage {
     pub page: u32,
@@ -68,6 +75,7 @@ pub struct VideosPage {
     pub page: u32,
     pub per_page: u32,
     pub videos: Vec<Video>,
+    pub url: Option<String>,
     pub total_results: u32,
     pub prev_page: Option<String>,
     pub next_page: Option<String>,

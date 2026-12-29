@@ -91,6 +91,7 @@ pub struct MediaVideo {
     pub height: u32,
     pub duration: u32,
     pub full_res: Option<String>,
+    #[serde(default)]
     pub tags: Vec<String>,
     pub url: Option<String>,
     pub image: Option<String>,
@@ -164,6 +165,7 @@ pub struct Video {
     pub id: u32,
     #[serde(rename = "image")]
     pub image_url: String,
+    #[serde(default)]
     pub tags: Vec<String>,
     #[serde(rename = "url")]
     pub video_url: String,
@@ -182,18 +184,32 @@ pub struct User {
     pub user_url: String,
 }
 
-/// Represents a video file with different qualities.
+// Keep the original numeric fields for builder clients. HLS renditions can
+// report null dimensions and older responses omit frame rate or size.
+fn number_or_zero<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// A video file. Zero means unavailable for dimensions, frame rate and byte size.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct VideoFile {
     pub file_type: String,
+    #[serde(default, deserialize_with = "number_or_zero")]
     pub fps: f64,
+    #[serde(default, deserialize_with = "number_or_zero")]
     pub height: u32,
     pub id: u32,
     #[serde(rename = "link")]
     pub file_link: String,
     #[serde(default)]
     pub quality: Option<String>,
+    #[serde(default, deserialize_with = "number_or_zero")]
     pub size: u64,
+    #[serde(default, deserialize_with = "number_or_zero")]
     pub width: u32,
 }
 
@@ -204,4 +220,42 @@ pub struct VideoPicture {
     pub nr: u32,
     #[serde(rename = "picture")]
     pub picture_url: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn video_with_stream_and_partial_metadata() {
+        let video = json!({
+            "id": 42, "width": 1280, "height": 720, "duration": 3,
+            "url": "video", "image": "poster",
+            "user": {"id": 1, "name": "A", "url": "author"},
+            "video_pictures": [],
+            "video_files": [
+                {"id": 1, "file_type": "video/mp4", "link": "clip.mp4", "quality": "hd",
+                 "width": 1280, "height": 720, "fps": 23.976},
+                {"id": 2, "file_type": "video/mp4", "link": "stream.m3u8", "quality": "hls",
+                 "width": null, "height": null}
+            ]
+        });
+        let typed: crate::models::Video = serde_json::from_value(video.clone()).unwrap();
+        assert_eq!(typed.video_files[0].fps, Some(23.976));
+        assert_eq!(typed.video_files[1].width, None);
+        assert_eq!(typed.video_files[1].size, None);
+        let decoded: Video = serde_json::from_value(video.clone()).unwrap();
+        assert_eq!(decoded.video_files[0].fps, 23.976);
+        assert_eq!(decoded.video_files[1].width, 0);
+        assert_eq!(decoded.video_files[1].file_link, "stream.m3u8");
+        assert!(decoded.tags.is_empty());
+
+        let mut item = video;
+        item["type"] = json!("Video");
+        let MediaType::Video(media) = serde_json::from_value(item).unwrap() else {
+            panic!("expected a video in the collection");
+        };
+        assert_eq!(media.video_files.len(), 2);
+    }
 }

@@ -4,7 +4,15 @@
 
 ### Added
 
+- Exposed typed client responses and optional video file metadata, photo likes and video page URLs.
+- Added CLI commands for curated photos, popular videos and featured collections, plus search filters and collection IDs.
+
 - Added documented `PexelsClient` support for featured collections, popular video filters, and collection media `type`/`sort` filters.
+
+### Fixed
+
+- Fixed conflicting pagination flags, Russian locale encoding and orientation errors.
+- Handled HLS and missing video metadata in builder responses and reported HTTP errors before decoding.
 
 ### Changed
 

@@ -22,6 +22,9 @@ impl Popular {
 
     /// Creates a URI from the provided parameters.
     pub fn create_uri(&self) -> crate::BuilderResult {
+        if matches!((self.min_duration, self.max_duration), (Some(min), Some(max)) if min > max) {
+            return Err(PexelsError::InvalidParameter("min_duration exceeds max_duration".into()));
+        }
         let uri = format!("{PEXELS_API}/{PEXELS_VIDEO_PATH}/{PEXELS_POPULAR_PATH}");
 
         let mut url = Url::parse(uri.as_str())?;

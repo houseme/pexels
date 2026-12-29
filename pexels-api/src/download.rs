@@ -484,6 +484,7 @@ mod tests {
                 landscape: "https://images.pexels.com/photos/1/landscape.jpg".to_string(),
                 tiny: "https://images.pexels.com/photos/1/tiny.jpg".to_string(),
             },
+            liked: Some(false),
             alt: Some("Test Photo".to_string()),
         }
     }

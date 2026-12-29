@@ -13,14 +13,15 @@ interacting with the Pexels API, while the
 ## Features
 
 - **pexels-api**:
-    - Search for photos and videos
+    - Search photos and videos by orientation, size and locale, and filter photos by color
+    - Browse curated photos and filter popular videos by dimensions and duration
     - Retrieve individual photos and videos by ID
-    - Search for collections
+    - List your collections and filter collection media by type and sort order
     - Retrieve featured collections
     - Supports asynchronous operations
 
 - **pexels-cli**:
-    - Command-line interface for searching photos, videos, and collections
+    - Access all nine photo, video and collection endpoints from the command line
     - Retrieve individual media items by their ID
 
 ## Installation
@@ -33,12 +34,7 @@ Add the following to your `Cargo.toml`:
 [dependencies]
 dotenvy = "0.15.7"
 pexels-api = { version = "0.1.0" }
-reqwest = { version = "0.12.11", features = ["json"] }
-serde = { version = "1.0.217", features = ["derive"] }
-serde_json = "1.0.135"
-thiserror = "2.0.9 "
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-url = "2.5.4"
 ```
 
 ### pexels-cli
@@ -92,6 +88,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{:?}", photo);
     }
 
+    let curated = client.curated_photos(&PaginationParams::new().per_page(5)).await?;
+    println!("Curated photos on this page: {}", curated.photos.len());
+
     // Get a photo by ID
     let photo = client.get_photo(10967).await?;
     println!("{:?}", photo);
@@ -116,18 +115,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let video = client.get_video(3401900).await?;
     println!("{:?}", video);
 
+    let mine = client.get_collections(&PaginationParams::new().per_page(5)).await?;
+    println!("My collection count: {}", mine.total_results);
+
     // List featured collections
     let collections = client
         .get_featured_collections(&PaginationParams::new().per_page(10).page(1))
         .await?;
-    for collection in collections.collections {
+    for collection in &collections.collections {
         println!("{:?}", collection);
     }
 
     // Fetch collection media with type and sort filters
+    let Some(collection) = collections.collections.first() else { return Ok(()) };
     let media_response = client
         .get_collection_media_with_params(
-            "tszhfva",
+            &collection.id,
             &CollectionMediaParams::new()
                 .per_page(10)
                 .page(1)
@@ -145,35 +148,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Pexels-cli Commands
 
-- **Search Photos**:
-    ```sh
-    cargo run -- search-photos --query "nature" --per-page 10 --page 1
-    ```
+Use `--page` (`-P`, starts at 1) and `--per-page` (`-p`, 1–80, defaults to 15) on list commands.
 
-- **Search Videos**:
-    ```sh
-    cargo run -- search-videos --query "nature" --per-page 10 --page 1
-    ```
+```sh
+cargo run -- search-photos --query "ocean" --orientation landscape --size large --color '#0088ff' --locale en-US
+cargo run -- curated-photos --per-page 10 --page 1
+cargo run -- get-photo --id 10967
 
-- **Get Photo by ID**:
-    ```sh
-    cargo run -- get-photo --id 10967
-    ```
+cargo run -- search-videos --query "海洋" --locale zh-CN --orientation portrait --size medium
+cargo run -- popular-videos --min-width 1280 --min-height 720 --min-duration 5 --max-duration 60
+cargo run -- get-video --id 2499611
 
-- **Get Video by ID**:
-    ```sh
-    cargo run -- get-video --id 3401900
-    ```
+cargo run -- search-collections
+cargo run -- featured-collections
+cargo run -- search-media --id 9mp14cx --type photos --sort desc
+```
 
-- **Search Collections**:
-    ```sh
-    cargo run -- search-collections --per-page 10 --page 1
-    ```
-
-- **Search Media**:
-    ```sh
-    cargo run -- search-media --query "nature" --per-page 10 --page 1 --type "photo" --sort "latest"
-    ```
+Use a collection ID from `featured-collections` or `search-collections` (alias `my-collections`).
+`search-media` (alias `collection-media`) accepts the old `--query` or `-q` spelling for the ID.
+Omit `--type` for mixed results or select `photos` or `videos`. Sort order is `asc` (default) or `desc`.
 
 ## Documentation
 
