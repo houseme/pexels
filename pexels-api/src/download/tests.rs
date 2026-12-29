@@ -192,7 +192,7 @@ async fn batch_is_bounded_deduplicated_and_keeps_input_order() {
         p.src.original.push_str(&format!("/{id}"));
         p
     });
-    let manager = DownloadManager::new(2);
+    let manager = DownloadManager::with_client(Client::builder().no_proxy().build().unwrap(), 2);
     let serve = async {
         let (mut first, a) = request(&server).await;
         let (mut second, b) = request(&server).await;
@@ -202,7 +202,11 @@ async fn batch_is_bounded_deduplicated_and_keeps_input_order() {
         second.write_all(FULL).await.unwrap();
         let (mut failed, headers) = request(&server).await;
         assert!(headers.contains("/image/1 "));
-        failed.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+        // This fixture serves a single request per socket, including errors.
+        failed
+            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
         let (mut last, headers) = request(&server).await;
         assert!(headers.contains("/image/3 "));
         last.write_all(FULL).await.unwrap();
